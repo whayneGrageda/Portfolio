@@ -12,12 +12,38 @@ export type GalaxyState = {
   complete: boolean;
 };
 
-const HERO_MOTION_AT = 0.8;
 const REVEAL_AT = 0.8;
 const COMPLETE_AT = 0.999;
+const HERO_REVEAL_DURATION = 0.9;
 
 let galaxyState: GalaxyState = { progress: 0, revealed: false, complete: false };
 let galaxyScrollTrigger: ScrollTrigger | null = null;
+let heroElement: HTMLElement | null = null;
+let heroRevealTimeline: gsap.core.Timeline | null = null;
+let prefersReducedMotion = false;
+
+function resetHero(): void {
+  heroRevealTimeline?.kill();
+  heroRevealTimeline = null;
+  if (heroElement && !prefersReducedMotion) {
+    gsap.set(heroElement, { opacity: 0, y: 48, scale: 0.98, filter: 'blur(12px)' });
+  }
+}
+
+function playHeroReveal(): void {
+  if (!heroElement || prefersReducedMotion) return;
+  heroRevealTimeline?.kill();
+  gsap.set(heroElement, { opacity: 0, y: 48, scale: 0.98, filter: 'blur(12px)' });
+  heroRevealTimeline = gsap.timeline();
+  heroRevealTimeline.to(heroElement, {
+    opacity: 1,
+    y: 0,
+    scale: 1,
+    filter: 'blur(0px)',
+    duration: HERO_REVEAL_DURATION,
+    ease: 'power2.out',
+  });
+}
 
 function emitGalaxyState(progress: number): void {
   const next: GalaxyState = {
@@ -26,8 +52,14 @@ function emitGalaxyState(progress: number): void {
     complete: progress >= COMPLETE_AT,
   };
   if (sectionEl) sectionEl.classList.toggle('is-hero-visible', next.revealed);
+
+  const becameRevealed = next.revealed && !galaxyState.revealed;
+  const becameHidden = !next.revealed && galaxyState.revealed;
   if (next.revealed === galaxyState.revealed && next.complete === galaxyState.complete) return;
   galaxyState = next;
+
+  if (becameRevealed) playHeroReveal();
+  if (becameHidden) resetHero();
   window.dispatchEvent(new CustomEvent<GalaxyState>(GALAXY_STATE_EVENT, { detail: next }));
 }
 
@@ -480,6 +512,10 @@ function disposeScene(target: THREE.Scene | null): void {
 export function destroyModelSection(): void {
   introTimeline?.kill();
   introTimeline = null;
+  heroRevealTimeline?.kill();
+  heroRevealTimeline = null;
+  heroElement = null;
+  prefersReducedMotion = false;
   context?.revert();
   context = null;
   galaxyScrollTrigger = null;
@@ -539,7 +575,10 @@ export function initModelSection(): void {
   scrollHintEl = document.querySelector<HTMLElement>('.model-scroll-hint');
   const heroEl = section.querySelector<HTMLElement>('.model-hero');
 
-  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const reduceMotion = prefersReducedMotion;
+  heroElement = heroEl;
+  if (!reduceMotion) resetHero();
   if (scrollHintEl) {
     const hint = scrollHintEl;
     scrollHintHandler = () => {
@@ -688,10 +727,6 @@ export function initModelSection(): void {
     .to(intro, { galaxy: 1, duration: 1.1, ease: 'power2.inOut' }, 0.75);
 
   context = gsap.context(() => {
-    if (heroEl) {
-      gsap.set(heroEl, { opacity: 0, y: 48, scale: 0.98, filter: 'blur(12px)' });
-    }
-
     const timeline = gsap.timeline({
       scrollTrigger: {
         trigger: section,
@@ -712,15 +747,6 @@ export function initModelSection(): void {
       .to(state, { ...CAMERA.approach, duration: 0.18, ease: 'power3.inOut' }, 0.02)
       .to(state, { ...CAMERA.orbit, duration: 0.16, ease: 'power2.inOut' }, 0.2)
       .to(state, { ...CAMERA.detail, duration: 0.22, ease: 'power3.in' }, 0.36);
-
-    if (heroEl) {
-      timeline.fromTo(
-        heroEl,
-        { opacity: 0, y: 48, scale: 0.98, filter: 'blur(12px)' },
-        { opacity: 1, y: 0, scale: 1, filter: 'blur(0px)', duration: 0.14, ease: 'power2.out' },
-        HERO_MOTION_AT,
-      );
-    }
 
     timeline
       .to(fade, { value: 0, duration: 0.06, ease: 'power2.inOut' }, 0.72)
