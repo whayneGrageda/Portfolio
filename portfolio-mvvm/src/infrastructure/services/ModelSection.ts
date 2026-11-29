@@ -95,7 +95,8 @@ let galaxyGroup: THREE.Group | null = null;
 let dustTexture: THREE.Texture | null = null;
 let glowTexture: THREE.Texture | null = null;
 let flareTexture: THREE.Texture | null = null;
-let twinkles: Array<{ material: THREE.SpriteMaterial; base: number; phase: number }> = [];
+let twinkles: Array<{ material: THREE.SpriteMaterial; base: number; phase: number; reveal: number }> = [];
+let introTimeline: gsap.core.Timeline | null = null;
 let rafId: number | null = null;
 let resizeHandler: (() => void) | null = null;
 let pointerHandler: ((event: PointerEvent) => void) | null = null;
@@ -175,7 +176,7 @@ function createStarTexture(): THREE.Texture {
 function createAnchorStars(map: THREE.Texture) {
   const group = new THREE.Group();
   const random = seededRandom(4816);
-  const stars: Array<{ material: THREE.SpriteMaterial; base: number; phase: number }> = [];
+  const stars: Array<{ material: THREE.SpriteMaterial; base: number; phase: number; reveal: number }> = [];
   const cool = new THREE.Color(0xbcd4ff);
   const warm = new THREE.Color(0xffd2a1);
 
@@ -200,7 +201,7 @@ function createAnchorStars(map: THREE.Texture) {
     group.add(sprite);
 
     const base = 0.45 + random() * 0.5;
-    stars.push({ material, base, phase: random() * Math.PI * 2 });
+    stars.push({ material, base, phase: random() * Math.PI * 2, reveal: 0 });
   }
 
   return { group, stars };
@@ -477,6 +478,8 @@ function disposeScene(target: THREE.Scene | null): void {
 }
 
 export function destroyModelSection(): void {
+  introTimeline?.kill();
+  introTimeline = null;
   context?.revert();
   context = null;
   galaxyScrollTrigger = null;
@@ -615,22 +618,26 @@ export function initModelSection(): void {
   };
   layout();
 
+  const intro = { galaxy: reduceMotion ? 1 : 0 };
+  if (reduceMotion) twinkles.forEach((star) => { star.reveal = 1; });
+
   const renderFrame = () => {
     if (!renderer || !scene || !camera || !galaxyGroup) return;
 
+    const galaxyFade = fade.value * intro.galaxy;
     materials.forEach((material) => {
       material.uniforms.uTime.value = clock.time;
-      material.uniforms.uFade.value = fade.value;
+      material.uniforms.uFade.value = galaxyFade;
     });
     galaxyGroup.traverse((object) => {
       if (object instanceof THREE.Sprite) {
         const base = object.userData.baseOpacity as number | undefined;
-        if (base !== undefined) object.material.opacity = base * fade.value;
+        if (base !== undefined) object.material.opacity = base * galaxyFade;
       }
     });
     twinkles.forEach((star) => {
       star.material.opacity =
-        star.base * (0.78 + 0.22 * Math.sin(clock.time * 0.8 + star.phase)) * fade.value;
+        star.base * star.reveal * (0.78 + 0.22 * Math.sin(clock.time * 0.8 + star.phase)) * fade.value;
     });
 
     if (!reduceMotion) {
@@ -669,6 +676,16 @@ export function initModelSection(): void {
     emitGalaxyState(1);
     return;
   }
+
+  introTimeline = gsap.timeline();
+  introTimeline
+    .to(twinkles, {
+      reveal: 1,
+      duration: 0.32,
+      ease: 'power2.out',
+      stagger: { each: 0.022, from: 'random' },
+    }, 0)
+    .to(intro, { galaxy: 1, duration: 1.1, ease: 'power2.inOut' }, 0.75);
 
   context = gsap.context(() => {
     if (heroEl) {
