@@ -3,14 +3,12 @@ import { Project } from '@models/Project';
 import { SkillGroup } from '@models/Skill';
 import { RouterService } from '@/infrastructure/services/RouterService';
 import {
-  destroyKineticSection,
-  initKineticSection,
-  renderKineticSection,
-} from '@/infrastructure/services/KineticSection';
-import {
   destroyModelSection,
+  GALAXY_STATE_EVENT,
+  type GalaxyState,
   initModelSection,
   renderModelSection,
+  scrollToGalaxyHero,
 } from '@/infrastructure/services/ModelSection';
 import { getTechIcon } from '@/utils/techIcons';
 
@@ -22,6 +20,7 @@ export class HomeView {
   private viewModel: HomeViewModel;
   private container: HTMLElement;
   private router: RouterService | null = null;
+  private galaxyStateHandler: ((event: Event) => void) | null = null;
 
   constructor(container: HTMLElement, viewModel: HomeViewModel) {
     this.container = container;
@@ -114,28 +113,25 @@ export class HomeView {
    * Render main content
    */
   private renderContent(projects: Project[], skillGroups: SkillGroup[]): void {
-    destroyKineticSection();
+    this.removeGalaxyStateListener();
     destroyModelSection();
 
     this.container.innerHTML = `
       ${this.renderNavigation()}
       <main class="portfolio-main">
-        ${this.renderHeroSection()}
-        ${renderKineticSection()}
+        ${renderModelSection(this.renderHeroSection())}
         ${this.renderAboutSection()}
         ${this.renderExperienceSection()}
         ${this.renderProjectsSection(projects)}
         ${this.renderSkillsSection(skillGroups)}
         ${this.renderEducationSection()}
-        ${renderModelSection()}
         ${this.renderContactSection()}
       </main>
       ${this.renderFooter()}
     `;
 
-    initKineticSection();
-    initModelSection();
     this.attachEventListeners();
+    initModelSection();
   }
 
   /**
@@ -143,26 +139,14 @@ export class HomeView {
    */
   private renderNavigation(): string {
     return `
-      <nav class="portfolio-nav">
-        <div class="nav-logo">PORTFOLIO</div>
-        
-        <!-- Mobile hamburger menu -->
-        <button class="nav-hamburger" aria-label="Toggle menu">
-          <span class="hamburger-line"></span>
-          <span class="hamburger-line"></span>
-          <span class="hamburger-line"></span>
-        </button>
-        
-        <div class="nav-links">
-          <a href="#home" class="nav-link active" data-section="home">Home</a>
-          <a href="#about" class="nav-link" data-section="about">About</a>
-          <a href="#experience" class="nav-link" data-section="experience">Experience</a>
-          <a href="#projects" class="nav-link" data-section="projects">Projects</a>
-          <a href="#skills" class="nav-link" data-section="skills">Skills</a>
-          <a href="#education" class="nav-link" data-section="education">Education</a>
-          <a href="#contact" class="nav-link" data-section="contact">Contact</a>
-        </div>
-        <a href="#contact" class="nav-contact" data-section="contact">Let's Talk</a>
+      <nav class="nav-tabbar" aria-label="Section navigation">
+        <a href="#home" class="nav-link active" data-section="home">Home</a>
+        <a href="#about" class="nav-link" data-section="about">About</a>
+        <a href="#experience" class="nav-link" data-section="experience">Experience</a>
+        <a href="#projects" class="nav-link" data-section="projects">Projects</a>
+        <a href="#skills" class="nav-link" data-section="skills">Skills</a>
+        <a href="#education" class="nav-link" data-section="education">Education</a>
+        <a href="#contact" class="nav-link" data-section="contact">Contact</a>
       </nav>
     `;
   }
@@ -172,9 +156,9 @@ export class HomeView {
    */
   private renderHeroSection(): string {
     return `
-      <section id="home" class="portfolio-section hero-section">
+      <section id="home" class="portfolio-section hero-section model-hero">
         <div class="hero-grid">
-          <div class="hero-content animate-on-scroll fade-in-up">
+          <div class="hero-content">
             <div class="space-y-4">
               <p class="hero-label">FULL STACK DEVELOPER</p>
               <h1 class="hero-title">Architecting robust digital solutions with precision and elegance.</h1>
@@ -563,32 +547,16 @@ export class HomeView {
       link.addEventListener('click', (e) => {
         e.preventDefault();
         const section = (e.currentTarget as HTMLElement).dataset.section;
-        if (section) {
+        if (section === 'home') {
+          scrollToGalaxyHero();
+        } else if (section) {
           this.viewModel.navigateToSection(section);
-          this.updateActiveNav(section);
-          
-          // Close mobile menu after navigation
-          this.closeMobileMenu();
         }
+        if (section) this.updateActiveNav(section);
       });
     });
 
-    // Mobile hamburger menu
-    const hamburger = document.querySelector('.nav-hamburger');
-    if (hamburger) {
-      hamburger.addEventListener('click', (e) => {
-        e.stopPropagation(); // Prevent event from bubbling
-        this.toggleMobileMenu();
-      });
-    }
-
-    // Theme toggle
-    const themeToggle = document.getElementById('theme-toggle');
-    if (themeToggle) {
-      themeToggle.addEventListener('click', () => {
-        this.viewModel.toggleTheme();
-      });
-    }
+    this.setupGalaxyNavigation();
 
     // Setup scroll animations
     this.setupScrollAnimations();
@@ -608,73 +576,25 @@ export class HomeView {
     this.setupContactModal();
   }
 
-  private mobileMenuBackdropHandler: ((e: MouseEvent) => void) | null = null;
-
   /**
-   * Toggle mobile menu
+   * Show the tab bar only after the galaxy pin completes.
    */
-  private toggleMobileMenu(): void {
-    const nav = document.querySelector('.portfolio-nav');
-    const hamburger = document.querySelector('.nav-hamburger');
-    
-    if (nav && hamburger) {
-      const isOpen = nav.classList.contains('mobile-open');
-      
-      if (isOpen) {
-        // Close the menu
-        this.closeMobileMenu();
-      } else {
-        // Open the menu
-        nav.classList.add('mobile-open');
-        hamburger.classList.add('active');
-        document.body.style.overflow = 'hidden';
-        
-        // Remove old listener if exists
-        if (this.mobileMenuBackdropHandler) {
-          document.removeEventListener('click', this.mobileMenuBackdropHandler);
-          this.mobileMenuBackdropHandler = null;
-        }
-        
-        // Add click listener to backdrop to close menu (with delay)
-        setTimeout(() => {
-          this.mobileMenuBackdropHandler = (e: MouseEvent) => {
-            const navLinks = document.querySelector('.nav-links');
-            const target = e.target as Node;
-            
-            // Close if clicking outside navLinks and not the hamburger
-            if (navLinks && !navLinks.contains(target) && !hamburger.contains(target)) {
-              this.closeMobileMenu();
-            }
-          };
-          
-          document.addEventListener('click', this.mobileMenuBackdropHandler);
-        }, 200);
-      }
-    }
+  private setupGalaxyNavigation(): void {
+    this.removeGalaxyStateListener();
+    const tabBar = document.querySelector<HTMLElement>('.nav-tabbar');
+    if (!tabBar) return;
+
+    this.galaxyStateHandler = (event: Event) => {
+      const state = (event as CustomEvent<GalaxyState>).detail;
+      tabBar.classList.toggle('is-visible', state.complete);
+    };
+    window.addEventListener(GALAXY_STATE_EVENT, this.galaxyStateHandler);
   }
 
-  /**
-   * Close mobile menu and cleanup
-   */
-  private closeMobileMenu(): void {
-    const nav = document.querySelector('.portfolio-nav');
-    const hamburger = document.querySelector('.nav-hamburger');
-    
-    if (nav) {
-      nav.classList.remove('mobile-open');
-    }
-    
-    if (hamburger) {
-      hamburger.classList.remove('active');
-    }
-    
-    document.body.style.overflow = '';
-    
-    // Remove backdrop listener immediately
-    if (this.mobileMenuBackdropHandler) {
-      document.removeEventListener('click', this.mobileMenuBackdropHandler);
-      this.mobileMenuBackdropHandler = null;
-    }
+  private removeGalaxyStateListener(): void {
+    if (!this.galaxyStateHandler) return;
+    window.removeEventListener(GALAXY_STATE_EVENT, this.galaxyStateHandler);
+    this.galaxyStateHandler = null;
   }
 
   /**
@@ -823,6 +743,8 @@ export class HomeView {
    * Cleanup
    */
   dispose(): void {
+    this.removeGalaxyStateListener();
+    destroyModelSection();
     this.viewModel.dispose();
   }
 }

@@ -4,6 +4,42 @@ import { ScrollTrigger } from 'gsap/ScrollTrigger';
 
 gsap.registerPlugin(ScrollTrigger);
 
+export const GALAXY_STATE_EVENT = 'portfolio:galaxy-state';
+
+export type GalaxyState = {
+  progress: number;
+  revealed: boolean;
+  complete: boolean;
+};
+
+const HERO_MOTION_AT = 0.8;
+const REVEAL_AT = 0.8;
+const COMPLETE_AT = 0.999;
+
+let galaxyState: GalaxyState = { progress: 0, revealed: false, complete: false };
+let galaxyScrollTrigger: ScrollTrigger | null = null;
+
+function emitGalaxyState(progress: number): void {
+  const next: GalaxyState = {
+    progress,
+    revealed: progress >= REVEAL_AT,
+    complete: progress >= COMPLETE_AT,
+  };
+  if (sectionEl) sectionEl.classList.toggle('is-hero-visible', next.revealed);
+  if (next.revealed === galaxyState.revealed && next.complete === galaxyState.complete) return;
+  galaxyState = next;
+  window.dispatchEvent(new CustomEvent<GalaxyState>(GALAXY_STATE_EVENT, { detail: next }));
+}
+
+/** Jump straight to the hero frame inside the galaxy pin. */
+export function scrollToGalaxyHero(): void {
+  if (!galaxyScrollTrigger || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    document.getElementById('home')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return;
+  }
+  window.scrollTo({ top: galaxyScrollTrigger.end, behavior: 'smooth' });
+}
+
 type CameraPose = {
   x: number;
   y: number;
@@ -59,26 +95,29 @@ let galaxyGroup: THREE.Group | null = null;
 let dustTexture: THREE.Texture | null = null;
 let glowTexture: THREE.Texture | null = null;
 let flareTexture: THREE.Texture | null = null;
-let labelTextures: THREE.Texture[] = [];
 let twinkles: Array<{ material: THREE.SpriteMaterial; base: number; phase: number }> = [];
 let rafId: number | null = null;
 let resizeHandler: (() => void) | null = null;
 let pointerHandler: ((event: PointerEvent) => void) | null = null;
+let scrollHintEl: HTMLElement | null = null;
+let scrollHintHandler: (() => void) | null = null;
+let scrollHintDismissed = false;
 let observer: IntersectionObserver | null = null;
 let visible = false;
 
-export function renderModelSection(): string {
+export function renderModelSection(heroMarkup = ''): string {
   return `
     <section class="model-stage" aria-label="Spiral galaxy">
       <div class="model-canvas" aria-hidden="true"></div>
-      <div class="model-inner">
-        <div class="model-copy">
-          <p class="model-kicker">03 — Built to hold</p>
-          <h2 class="model-title" aria-label="Endurance is engineered, not promised.">
-            <span class="model-line">Endurance is engineered,</span>
-            <span class="model-line">not promised.</span>
-          </h2>
-        </div>
+      ${heroMarkup}
+      <div class="model-scroll-hint">
+        <span class="model-scroll-hint-inner">
+          <span>Scroll down</span>
+          <span class="model-scroll-arrow" aria-hidden="true">
+            <i class="model-scroll-chevron"></i>
+            <i class="model-scroll-chevron"></i>
+          </span>
+        </span>
       </div>
     </section>
   `;
@@ -128,24 +167,6 @@ function createStarTexture(): THREE.Texture {
   ctx.fillRect(0, center - 1, size, 1);
   ctx.restore();
 
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  return texture;
-}
-
-function createLabelTexture(text: string): THREE.Texture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 64;
-  const ctx = canvas.getContext('2d')!;
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.font = '500 26px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.shadowColor = 'rgba(0,0,0,0.9)';
-  ctx.shadowBlur = 7;
-  ctx.fillStyle = 'rgba(242,238,230,0.96)';
-  ctx.fillText(text, canvas.width / 2, canvas.height / 2);
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   return texture;
@@ -440,170 +461,6 @@ function createDeepField(map: THREE.Texture) {
   return { points: new THREE.Points(geometry, material), material };
 }
 
-function createGitMerge(glowMap: THREE.Texture) {
-  const group = new THREE.Group();
-  const positions: ReadonlyArray<readonly [number, number, number]> = [
-    [0, -1.25, 0],
-    [0, -0.62, 0],
-    [0, 0.05, 0],
-    [0, 0.7, 0],
-    [0, 1.25, 0],
-    [-0.38, -0.34, 0.1],
-    [-1.15, 0.68, 0.04],
-    [0.94, -0.18, 0.02],
-    [0.42, 0.52, 0.12],
-  ];
-
-  const trunkEdge = 0xdfe7f2;
-  const trunkNode = 0xefe0c9;
-  const warmLow = 0xf0b878;
-  const warmHigh = 0xffd9a0;
-  const coolLow = 0xbcd4ff;
-  const coolHigh = 0xa78bff;
-  const nodeColors = [
-    trunkNode,
-    trunkNode,
-    trunkNode,
-    trunkNode,
-    trunkNode,
-    warmLow,
-    warmHigh,
-    coolLow,
-    coolHigh,
-  ];
-
-  const nodeGeometry = new THREE.SphereGeometry(0.028, 12, 8);
-  const nodeScales: THREE.Vector3[] = [];
-  const nodeMaterials: THREE.MeshBasicMaterial[] = [];
-  const glowMaterials: THREE.SpriteMaterial[] = [];
-
-  positions.forEach((position, index) => {
-    const color = nodeColors[index];
-    const material = new THREE.MeshBasicMaterial({
-      color,
-      transparent: true,
-      opacity: 0,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const node = new THREE.Mesh(nodeGeometry, material);
-    node.position.set(...position);
-    node.scale.setScalar(0.001);
-    nodeScales.push(node.scale);
-    nodeMaterials.push(material);
-    group.add(node);
-
-    const glowMaterial = new THREE.SpriteMaterial({
-      map: glowMap,
-      color,
-      transparent: true,
-      opacity: 0,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const glow = new THREE.Sprite(glowMaterial);
-    glow.position.set(...position);
-    glow.scale.setScalar(0.18);
-    glowMaterials.push(glowMaterial);
-    group.add(glow);
-  });
-
-  const at = (index: number) => new THREE.Vector3(...positions[index]);
-  const labelMaterials: THREE.SpriteMaterial[] = [];
-  const labelSpecs: ReadonlyArray<{ text: string; node: number; offset: readonly [number, number] }> = [
-    { text: 'commit 7f4d344', node: 0, offset: [-0.18, -0.13] },
-    { text: 'commit c62d34b', node: 1, offset: [-0.24, -0.13] },
-    { text: 'merge 259ad64', node: 2, offset: [0.24, 0.13] },
-    { text: 'branch 48ccc90', node: 5, offset: [-0.2, 0.14] },
-    { text: 'commit 63efac0', node: 7, offset: [0.21, -0.13] },
-    { text: 'merge a91b7e2', node: 8, offset: [0.18, 0.13] },
-    { text: 'commit d84c219', node: 3, offset: [-0.2, 0.12] },
-    { text: 'commit e5a63f8', node: 4, offset: [0.18, 0.13] },
-  ];
-
-  labelSpecs.forEach(({ text, node, offset }) => {
-    const texture = createLabelTexture(text);
-    labelTextures.push(texture);
-    const material = new THREE.SpriteMaterial({
-      map: texture,
-      transparent: true,
-      opacity: 0,
-      depthWrite: false,
-    });
-    const label = new THREE.Sprite(material);
-    const position = at(node);
-    label.position.set(position.x + offset[0], position.y + offset[1], position.z + 0.03);
-    label.scale.set(0.44, 0.11, 1);
-    labelMaterials.push(material);
-    group.add(label);
-  });
-
-  const sCurve = (start: THREE.Vector3, end: THREE.Vector3, amplitude: number, sign: number) => {
-    const delta = new THREE.Vector3().subVectors(end, start);
-    const normal = new THREE.Vector3(-delta.y, delta.x, 0).normalize();
-    const control1 = start
-      .clone()
-      .addScaledVector(delta, 0.32)
-      .addScaledVector(normal, amplitude * sign);
-    const control2 = start
-      .clone()
-      .addScaledVector(delta, 0.68)
-      .addScaledVector(normal, -amplitude * sign);
-    control1.z += 0.02 * sign;
-    control2.z -= 0.02 * sign;
-    return new THREE.CubicBezierCurve3(start, control1, control2, end);
-  };
-  const paths: ReadonlyArray<{ curve: THREE.CubicBezierCurve3; color: number }> = [
-    {
-      curve: new THREE.CubicBezierCurve3(
-        at(0),
-        new THREE.Vector3(0, -0.8, 0),
-        new THREE.Vector3(0, 0.8, 0),
-        at(4),
-      ),
-      color: trunkEdge,
-    },
-    {
-      curve: sCurve(at(0), at(5), 0.14, 1),
-      color: warmLow,
-    },
-    {
-      curve: sCurve(at(1), at(6), 0.42, -1),
-      color: warmHigh,
-    },
-    {
-      curve: sCurve(at(2), at(7), 0.3, 1),
-      color: coolLow,
-    },
-    {
-      curve: sCurve(at(3), at(8), 0.18, -1),
-      color: coolHigh,
-    },
-  ];
-
-  const edgeDraws: Array<{ value: number; geometry: THREE.TubeGeometry; count: number }> = [];
-  const edgeMaterials: THREE.MeshBasicMaterial[] = [];
-
-  paths.forEach(({ curve, color }) => {
-    const material = new THREE.MeshBasicMaterial({
-      color,
-      transparent: true,
-      opacity: 0,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const geometry = new THREE.TubeGeometry(curve, 48, 0.015, 10, false);
-    const count = geometry.index?.count ?? 0;
-    geometry.setDrawRange(0, 0);
-    group.add(new THREE.Mesh(geometry, material));
-    edgeDraws.push({ value: 0, geometry, count });
-    edgeMaterials.push(material);
-  });
-
-  group.rotation.y = -0.06;
-  return { group, edgeDraws, edgeMaterials, nodeScales, nodeMaterials, glowMaterials, labelMaterials };
-}
-
 function disposeScene(target: THREE.Scene | null): void {
   if (!target) return;
 
@@ -622,6 +479,8 @@ function disposeScene(target: THREE.Scene | null): void {
 export function destroyModelSection(): void {
   context?.revert();
   context = null;
+  galaxyScrollTrigger = null;
+  galaxyState = { progress: 0, revealed: false, complete: false };
 
   if (rafId !== null) cancelAnimationFrame(rafId);
   rafId = null;
@@ -635,6 +494,12 @@ export function destroyModelSection(): void {
   if (pointerHandler && sectionEl) sectionEl.removeEventListener('pointermove', pointerHandler);
   pointerHandler = null;
 
+  if (scrollHintHandler) window.removeEventListener('scroll', scrollHintHandler);
+  scrollHintHandler = null;
+  if (scrollHintEl) gsap.killTweensOf(scrollHintEl);
+  scrollHintEl = null;
+  scrollHintDismissed = false;
+
   const mount = mountEl;
   if (renderer && mount && renderer.domElement.parentNode === mount) {
     mount.removeChild(renderer.domElement);
@@ -645,8 +510,6 @@ export function destroyModelSection(): void {
   dustTexture?.dispose();
   glowTexture?.dispose();
   flareTexture?.dispose();
-  labelTextures.forEach((texture) => texture.dispose());
-  labelTextures = [];
   twinkles = [];
 
   renderer = null;
@@ -666,14 +529,38 @@ export function initModelSection(): void {
 
   const section = document.querySelector<HTMLElement>('.model-stage');
   const mount = document.querySelector<HTMLElement>('.model-canvas');
-  const kicker = document.querySelector<HTMLElement>('.model-kicker');
-  const lines = gsap.utils.toArray<HTMLElement>('.model-line');
-  if (!section || !mount || !kicker || lines.length === 0) return;
+  if (!section || !mount) return;
 
   sectionEl = section;
   mountEl = mount;
+  scrollHintEl = document.querySelector<HTMLElement>('.model-scroll-hint');
+  const heroEl = section.querySelector<HTMLElement>('.model-hero');
 
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (scrollHintEl) {
+    const hint = scrollHintEl;
+    scrollHintHandler = () => {
+      if (scrollHintDismissed) return;
+      scrollHintDismissed = true;
+      if (reduceMotion) {
+        hint.remove();
+        if (scrollHintEl === hint) scrollHintEl = null;
+        return;
+      }
+      gsap.to(hint, {
+        opacity: 0,
+        y: 8,
+        duration: 0.3,
+        ease: 'power2.out',
+        onComplete: () => {
+          hint.remove();
+          if (scrollHintEl === hint) scrollHintEl = null;
+        },
+      });
+    };
+    window.addEventListener('scroll', scrollHintHandler, { passive: true, once: true });
+  }
+
   const state: CameraPose = { ...CAMERA.start };
   const fade = { value: 1 };
   const clock = { time: 0 };
@@ -712,11 +599,9 @@ export function initModelSection(): void {
   const deepField = createDeepField(dustTexture);
   const galaxy = createGalaxy(COUNTS[getQuality()], dustTexture, glowTexture);
   const anchors = createAnchorStars(flareTexture);
-  const git = createGitMerge(glowTexture);
   scene.add(deepField.points);
   scene.add(galaxy.group);
   scene.add(anchors.group);
-  scene.add(git.group);
   twinkles = anchors.stars;
   galaxyGroup = galaxy.group;
 
@@ -727,8 +612,6 @@ export function initModelSection(): void {
     const mobile = window.innerWidth <= 900;
     galaxyGroup.position.set(0, mobile ? 0.25 : 0, 0);
     galaxyGroup.scale.setScalar(mobile ? 1.35 : 1.9);
-    git.group.position.set(mobile ? 0 : 0.42, mobile ? 0.12 : 0, 0);
-    git.group.scale.setScalar(mobile ? 0.22 : 0.3);
   };
   layout();
 
@@ -781,36 +664,17 @@ export function initModelSection(): void {
 
   if (reduceMotion) {
     Object.assign(state, CAMERA.settle);
-    fade.value = 0;
-    git.edgeDraws.forEach((draw) => {
-      draw.value = 1;
-      draw.geometry.setDrawRange(0, draw.count);
-    });
-    git.edgeMaterials.forEach((material) => {
-      material.opacity = 0.85;
-    });
-    git.nodeScales.forEach((scale) => {
-      scale.setScalar(1);
-    });
-    git.nodeMaterials.forEach((material) => {
-      material.opacity = 1;
-    });
-    git.glowMaterials.forEach((material) => {
-      material.opacity = 0.7;
-    });
-    git.labelMaterials.forEach((material) => {
-      material.opacity = 0.9;
-    });
-    gsap.set(kicker, { opacity: 1 });
-    gsap.set(lines, { clipPath: 'inset(0% 0% 0% 0%)', filter: 'blur(0px)' });
+    if (heroEl) gsap.set(heroEl, { opacity: 1, y: 0, scale: 1, filter: 'blur(0px)' });
     renderFrame();
+    emitGalaxyState(1);
     return;
   }
 
-  gsap.set(kicker, { opacity: 0 });
-  gsap.set(lines, { clipPath: 'inset(0% 0% 100% 0%)', filter: 'blur(6px)' });
-
   context = gsap.context(() => {
+    if (heroEl) {
+      gsap.set(heroEl, { opacity: 0, y: 48, scale: 0.98, filter: 'blur(12px)' });
+    }
+
     const timeline = gsap.timeline({
       scrollTrigger: {
         trigger: section,
@@ -820,54 +684,30 @@ export function initModelSection(): void {
         pinSpacing: true,
         anticipatePin: 1,
         scrub: 1,
+        onUpdate: (self) => emitGalaxyState(self.progress),
+        onRefresh: (self) => emitGalaxyState(self.progress),
       },
     });
+    galaxyScrollTrigger = timeline.scrollTrigger ?? null;
+    emitGalaxyState(timeline.scrollTrigger?.progress ?? 0);
 
     timeline
       .to(state, { ...CAMERA.approach, duration: 0.18, ease: 'power3.inOut' }, 0.02)
       .to(state, { ...CAMERA.orbit, duration: 0.16, ease: 'power2.inOut' }, 0.2)
-      .to(state, { ...CAMERA.detail, duration: 0.22, ease: 'power3.in' }, 0.36)
-      .to(fade, { value: 0, duration: 0.1, ease: 'power2.inOut' }, 0.58)
-      .to(git.group.rotation, { y: 0, duration: 0.18, ease: 'power2.out' }, 0.68)
-      .to(git.nodeScales, { x: 1, y: 1, z: 1, duration: 0.1, ease: 'back.out(1.6)', stagger: 0.012 }, 0.72)
-      .to(git.nodeMaterials, { opacity: 1, duration: 0.08, ease: 'power2.out', stagger: 0.012 }, 0.72)
-      .to(git.glowMaterials, { opacity: 0.7, duration: 0.1, ease: 'power2.out', stagger: 0.012 }, 0.72)
-      .to(git.labelMaterials, { opacity: 0.9, duration: 0.08, ease: 'power2.out', stagger: 0.02 }, 0.84)
-      .to(kicker, { opacity: 1, duration: 0.05, ease: 'power2.out' }, 0.9)
-      .to(
-        lines,
-        {
-          clipPath: 'inset(0% 0% 0% 0%)',
-          filter: 'blur(0px)',
-          duration: 0.05,
-          ease: 'expo.out',
-          stagger: 0.015,
-        },
-        0.93,
-      )
-      .to({}, { duration: 0.005 }, 0.995);
+      .to(state, { ...CAMERA.detail, duration: 0.22, ease: 'power3.in' }, 0.36);
 
-    const edgeStep = 0.18 / git.edgeDraws.length;
-    git.edgeDraws.forEach((draw, index) => {
-      timeline.to(
-        draw,
-        {
-          value: 1,
-          duration: edgeStep * 1.8,
-          ease: 'power2.out',
-          onUpdate: () => draw.geometry.setDrawRange(0, Math.floor(draw.count * draw.value)),
-        },
-        0.68 + index * edgeStep,
+    if (heroEl) {
+      timeline.fromTo(
+        heroEl,
+        { opacity: 0, y: 48, scale: 0.98, filter: 'blur(12px)' },
+        { opacity: 1, y: 0, scale: 1, filter: 'blur(0px)', duration: 0.14, ease: 'power2.out' },
+        HERO_MOTION_AT,
       );
-    });
-    const materialStep = 0.18 / git.edgeMaterials.length;
-    git.edgeMaterials.forEach((material, index) => {
-      timeline.to(
-        material,
-        { opacity: 0.85, duration: materialStep * 1.8, ease: 'power2.out' },
-        0.68 + index * materialStep,
-      );
-    });
+    }
+
+    timeline
+      .to(fade, { value: 0, duration: 0.06, ease: 'power2.inOut' }, 0.72)
+      .to({}, { duration: 0.005 }, 0.995);
   });
 
   pointerHandler = (event: PointerEvent) => {

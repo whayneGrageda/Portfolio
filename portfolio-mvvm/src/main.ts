@@ -4,7 +4,6 @@
  */
 
 import './styles/main.css';
-import './styles/kinetic.css';
 import './styles/model.css';
 
 // Services
