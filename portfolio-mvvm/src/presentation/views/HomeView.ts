@@ -25,6 +25,7 @@ export class HomeView {
   private container: HTMLElement;
   private router: RouterService | null = null;
   private galaxyStateHandler: ((event: Event) => void) | null = null;
+  private scrollSpyCleanup: (() => void) | null = null;
 
   constructor(container: HTMLElement, viewModel: HomeViewModel) {
     this.container = container;
@@ -146,13 +147,15 @@ export class HomeView {
   private renderNavigation(): string {
     return `
       <nav class="nav-tabbar" aria-label="Section navigation">
-        <a href="#home" class="nav-link active" aria-current="page" data-section="home">Home</a>
-        <a href="#about" class="nav-link" data-section="about">About</a>
-        <a href="#experience" class="nav-link" data-section="experience">Experience</a>
-        <a href="#projects" class="nav-link" data-section="projects">Projects</a>
-        <a href="#skills" class="nav-link" data-section="skills">Skills</a>
-        <a href="#education" class="nav-link" data-section="education">Education</a>
-        <a href="#contact" class="nav-link" data-section="contact">Contact</a>
+        <div class="nav-links-scroll">
+          <a href="#home" class="nav-link active" aria-current="page" data-section="home">Home</a>
+          <a href="#about" class="nav-link" data-section="about">About</a>
+          <a href="#experience" class="nav-link" data-section="experience">Experience</a>
+          <a href="#projects" class="nav-link" data-section="projects">Projects</a>
+          <a href="#skills" class="nav-link" data-section="skills">Skills</a>
+          <a href="#education" class="nav-link" data-section="education">Education</a>
+          <a href="#contact" class="nav-link" data-section="contact">Contact</a>
+        </div>
       </nav>
     `;
   }
@@ -696,38 +699,49 @@ export class HomeView {
   }
 
   /**
-   * Setup scroll spy for navigation highlighting
+   * Setup scroll spy for navigation highlighting.
+   * Tracks the last section whose top passed the upper third of the viewport,
+   * so the highlight never gets stuck in gaps between sections.
    */
   private setupScrollSpy(): void {
-    const sections = document.querySelectorAll('.portfolio-section');
-    const navLinks = document.querySelectorAll('.nav-link');
+    this.scrollSpyCleanup?.();
+    this.scrollSpyCleanup = null;
 
-    const observerOptions = {
-      root: null,
-      rootMargin: '-20% 0px -70% 0px',
-      threshold: 0
+    const sections = Array.from(document.querySelectorAll<HTMLElement>('.portfolio-section'));
+    if (sections.length === 0) return;
+
+    let current = '';
+    let ticking = false;
+
+    const update = () => {
+      ticking = false;
+      const marker = window.innerHeight * 0.35;
+      let activeId = sections[0].id;
+      for (const section of sections) {
+        if (section.getBoundingClientRect().top <= marker) {
+          activeId = section.id;
+        } else {
+          break;
+        }
+      }
+      if (activeId === current) return;
+      current = activeId;
+      this.updateActiveNav(activeId);
     };
 
-    const observer = new IntersectionObserver((entries) => {
-      entries.forEach(entry => {
-        if (entry.isIntersecting) {
-          const sectionId = entry.target.id;
-          
-          // Update active nav link
-          navLinks.forEach(link => {
-            const linkSection = (link as HTMLElement).dataset.section;
-            if (linkSection === sectionId) {
-              link.classList.add('active');
-            } else {
-              link.classList.remove('active');
-            }
-          });
-        }
-      });
-    }, observerOptions);
+    const requestUpdate = () => {
+      if (ticking) return;
+      ticking = true;
+      requestAnimationFrame(update);
+    };
 
-    // Observe all sections
-    sections.forEach(section => observer.observe(section));
+    window.addEventListener('scroll', requestUpdate, { passive: true });
+    window.addEventListener('resize', requestUpdate);
+    this.scrollSpyCleanup = () => {
+      window.removeEventListener('scroll', requestUpdate);
+      window.removeEventListener('resize', requestUpdate);
+    };
+    update();
   }
 
   /**
@@ -751,6 +765,8 @@ export class HomeView {
    * Cleanup
    */
   dispose(): void {
+    this.scrollSpyCleanup?.();
+    this.scrollSpyCleanup = null;
     this.removeGalaxyStateListener();
     destroyModelSection();
     destroyLiquidGlassTabBar();
