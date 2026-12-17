@@ -80,15 +80,12 @@ body {
   z-index: 60;
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 4px;
   max-width: calc(100vw - 20px);
-  padding: 9px 16px;
-  border: 1px solid rgba(239, 224, 201, 0.16);
+  padding: 6px 10px;
   border-radius: 999px;
-  background: rgba(20, 19, 18, 0.86);
-  backdrop-filter: blur(14px);
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
   overflow-x: auto;
+  overflow-y: hidden;
   white-space: nowrap;
   scrollbar-width: none;
   opacity: 0;
@@ -96,7 +93,6 @@ body {
   pointer-events: none;
   transition: opacity 500ms cubic-bezier(0.22, 1, 0.36, 1),
     transform 500ms cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: opacity, transform;
 }
 
 .nav-tabbar::-webkit-scrollbar {
@@ -109,18 +105,54 @@ body {
   pointer-events: auto;
 }
 
+.nav-tabbar:not(.is-liquid) {
+  border: 1px solid rgba(239, 224, 201, 0.18);
+  background: rgba(20, 19, 18, 0.86);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+}
+
+.nav-glass-blur {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  width: 0;
+  height: 0;
+  border-radius: 999px;
+  background: rgba(255, 247, 233, 0.05);
+  backdrop-filter: blur(14px) saturate(160%);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
+  pointer-events: none;
+  will-change: transform, width, height;
+}
+
+.nav-glass-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  display: block;
+  pointer-events: none;
+}
+
 .nav-link {
+  position: relative;
+  z-index: 2;
   flex: 0 0 auto;
+  padding: 4px 8px;
+  border-radius: 999px;
   font-family: var(--font-body);
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.08em;
+  line-height: 16px;
   color: var(--color-on-surface-variant);
   text-decoration: none;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.45);
   transition: color 0.3s ease;
-  position: relative;
-  line-height: 16px;
-  padding-bottom: 0.2rem;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .nav-link::after {
@@ -134,6 +166,10 @@ body {
   transition: width 0.4s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
+.nav-tabbar.is-liquid .nav-link::after {
+  display: none;
+}
+
 .nav-link:hover {
   color: var(--color-primary);
   transition-duration: 300ms;
@@ -144,7 +180,7 @@ body {
 }
 
 .nav-link.active {
-  color: var(--color-primary);
+  color: #fff7e9;
   font-weight: 600;
 }
 
@@ -152,17 +188,23 @@ body {
   width: 100%;
 }
 
+.nav-link:focus-visible {
+  outline: 1px solid rgba(255, 247, 233, 0.72);
+  outline-offset: 1px;
+}
+
 @media (max-width: 768px) {
   .nav-tabbar {
     top: 0.75rem;
-    gap: 10px;
+    gap: 2px;
     max-width: calc(100vw - 16px);
-    padding: 8px 10px;
+    padding: 6px 8px;
   }
 
   .nav-link {
     font-size: 10px;
     letter-spacing: 0.06em;
+    padding: 4px 7px;
   }
 }
 

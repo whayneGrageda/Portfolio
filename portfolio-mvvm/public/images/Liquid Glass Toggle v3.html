@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Liquid Glass Toggle v3</title>
+<meta name="claude:search" content="An iOS 26 style Liquid Glass ON/OFF switch drawn with a WebGL shader. A clear glass thumb refracts a coloured track and an animated background using a physically based bezel and index of refraction. Click or tap to toggle; the thumb springs across and swells while pressed.">
+<!-- Refraction model (bezel height profile + Snell's law displacement) adapted from archisvaze/liquid-glass, MIT License © 2026 Archis Vaze -->
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+:root{--bg:#0b1220;--muted:#a5b4c5;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+body{min-height:100vh;display:grid;place-items:center;background:var(--bg);color:#fff;font-family:Inter,-apple-system,BlinkMacSystemFont,sans-serif}
+.demo{width:min(440px,92vw);padding:24px}
+.heading{display:flex;justify-content:space-between;align-items:center;margin-bottom:20px}
+.heading h2{font-size:15px;font-weight:600}
+.heading span{font-size:11px;color:var(--muted)}
+.scene{height:260px;position:relative;overflow:hidden;border-radius:22px;display:grid;place-items:center;background:#152d48}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.toggle{position:relative;width:210px;height:104px;border:0;border-radius:52px;background:transparent;cursor:pointer;z-index:2;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+.toggle:focus-visible{outline:2px solid #fff;outline-offset:6px}
+.lbl{position:absolute;top:43px;font-size:12px;font-weight:700;letter-spacing:2px;color:#fff;text-shadow:0 1px 4px rgba(0,0,0,.35);transition:opacity .3s;pointer-events:none}
+.lbl.off{right:30px;opacity:.9}
+.lbl.on{left:30px;opacity:0}
+.toggle[aria-checked="true"] .off{opacity:0}
+.toggle[aria-checked="true"] .on{opacity:.95}
+.status{display:flex;justify-content:space-between;align-items:center;margin-top:22px;font-size:13px}
+.indicator{display:inline-flex;align-items:center;gap:9px}
+.dot{width:7px;height:7px;border-radius:50%;background:#9ca3af;transition:.3s}
+.dot.active{background:#3b9bff;box-shadow:0 0 9px #3b9bff}
+.value{color:var(--muted);font-size:11px;letter-spacing:1px}
+.controls{display:flex;gap:10px;margin-top:20px}
+.controls button{flex:1;padding:11px;border-radius:12px;border:1px solid rgba(255,255,255,.15);background:rgba(255,255,255,.05);color:#fff;font-size:12px;cursor:pointer;transition:.2s}
+.controls button:hover{background:rgba(255,255,255,.12)}
+.controls button:focus-visible{outline:2px solid #fff;outline-offset:4px}
+.hint{text-align:center;color:#94a3b8;font-size:11px;margin-top:17px}
+#nogl{display:none;position:absolute;inset:0;place-items:center;font-size:12px;padding:20px;text-align:center}
+</style>
+</head>
+<body>
+<div class="demo">
+  <div class="heading"><h2>Liquid Glass Switch</h2><span>v3 · WebGL</span></div>
+  <div class="scene" id="scene">
+    <canvas id="gl"></canvas>
+    <div id="nogl">WebGL isn't available in this browser.</div>
+    <button class="toggle" id="toggle" type="button" role="switch" aria-checked="false" aria-label="Toggle system">
+      <span class="lbl off">OFF</span><span class="lbl on">ON</span>
+    </button>
+  </div>
+  <div class="status">
+    <div class="indicator"><span class="dot" id="dot"></span><span id="statusText">System disabled</span></div>
+    <span class="value" id="valueText">OFF</span>
+  </div>
+  <div class="controls">
+    <button type="button" id="turnOff">Turn off</button>
+    <button type="button" id="turnOn">Turn on</button>
+  </div>
+  <p class="hint">Tap or drag the switch.</p>
+</div>
+
+<script id="vs" type="x-shader/x-vertex">
+attribute vec2 a;
+void main(){gl_Position=vec4(a,0.,1.);}
+</script>
+
+<script id="fs" type="x-shader/x-fragment">
+precision highp float;
+uniform vec2 uSize;
+uniform float uDpr, uT, uPress, uTime;
+
+const vec2 TH = vec2(105., 52.);   // track half size
+
+float sdRR(vec2 p, vec2 hs, float r){
+  vec2 q = abs(p) - hs + r;
+  return min(max(q.x, q.y), 0.) + length(max(q, 0.)) - r;
+}
+
+// convex squircle bezel profile
+float surfaceHeight(float t){
+  float s = 1. - t;
+  return pow(1. - s*s*s*s, .25);
+}
+
+vec3 orb(vec3 col, vec2 p, vec2 c, float r, vec3 a, vec3 b){
+  vec2 d = p - c;
+  float l = length(d);
+  float lit = dot(d / r, vec2(-.6, -.6));
+  vec3 oc = mix(a, b, clamp(.5 - lit * .5, 0., 1.));
+  oc *= .78 + .22 * (1. - (l / r) * (l / r));
+  return mix(col, oc, 1. - smoothstep(r - 1., r, l));
+}
+
+vec3 scene(vec2 p){
+  vec2 S = uSize;
+  vec2 uv = p / S;
+  float t = dot(uv - .5, normalize(vec2(1., .55))) + .5;
+  vec3 col = mix(vec3(.082, .176, .282), vec3(.467, .6, .631), smoothstep(0., .52, t));
+  col = mix(col, vec3(.827, .71, .604), smoothstep(.52, 1., t));
+  float s = abs(fract((p.x + p.y * .6) / 26.) - .5);
+  col += smoothstep(.40, .5, s) * .3;
+  float tm = uTime;
+  col = orb(col, p, vec2(S.x * .12 + 62. + sin(tm * .7) * 12., S.y * .2 + 62. + cos(tm * .6) * 9.), 62., vec3(.906, .792, .627), vec3(.545, .616, .612));
+  col = orb(col, p, vec2(S.x * .85 - 45. + cos(tm * .5) * 10., S.y * .88 - 45. + sin(tm * .8) * 8.), 45., vec3(.843, .898, .851), vec3(.314, .498, .569));
+  col = orb(col, p, vec2(S.x * .71 - 24. + sin(tm * .9) * 7., S.y * .12 + 24. + cos(tm * .4) * 6.), 24., vec3(.89, .725, .549), vec3(.8, .62, .46));
+  // mute the colours so the glass is the star
+  col = mix(col, vec3(dot(col, vec3(.3, .59, .11))), .5) * .95;
+  return col;
+}
+
+// scene + opaque neutral track: this is what the glass thumb looks through
+vec3 base(vec2 p){
+  vec3 col = scene(p);
+  vec2 q = p - uSize * .5;
+  float d = sdRR(q, TH, 52.);
+  col *= 1. - .3 * exp(-max(sdRR(q - vec2(0., 10.), TH, 52.), 0.) / 14.);
+  // see-through glass track: refracts and tints the background instead of covering it
+  float dist = max(-d, 0.);
+  float bz = 26.;
+  float tt = clamp(dist / bz, 0., 1.);
+  float hh = surfaceHeight(tt);
+  float dh = (surfaceHeight(min(tt + .001, 1.)) - hh) / .001;
+  float slope = atan(dh * (14. / bz));
+  float thetaR = asin(clamp(sin(slope) / 1.5, -1., 1.));
+  float disp = min(hh * 14. * (tan(slope) - tan(thetaR)), 20.);
+  vec2 g = normalize(vec2(sdRR(q + vec2(.5, 0.), TH, 52.) - d, sdRR(q + vec2(0., .5), TH, 52.) - d) + 1e-5);
+  vec2 pr = p - g * disp;
+  vec3 tr = (scene(pr) * 2. + scene(pr + vec2(1.5, 0.)) + scene(pr - vec2(1.5, 0.))) * .25;
+  tr = mix(tr, mix(vec3(.1, .11, .14), vec3(1.), uT), mix(.03, .1, uT));
+  float rim = pow(abs(dot(g, normalize(vec2(.5, -.7)))) * (1. - smoothstep(0., 12., dist)), 1.5);
+  tr += rim * .45;
+  tr *= 1. - .08 * (1. - smoothstep(0., 16., dist));
+  tr += .03 * smoothstep(52., -52., q.y);
+  return mix(col, tr, 1. - smoothstep(-1., 1., d));
+}
+
+void main(){
+  vec2 p = vec2(gl_FragCoord.x, uSize.y * uDpr - gl_FragCoord.y) / uDpr;
+  vec2 q = p - uSize * .5;
+  vec3 col = base(p);
+
+  // thumb geometry (swells while pressed)
+  float s = 1. + .3 * uPress;
+  vec2 hs = vec2(50., 40.) * s;
+  float R = 40. * s;
+  vec2 pt = q - vec2(mix(-47., 47., uT), 0.);
+  float sd = sdRR(pt, hs, R);
+
+  col *= 1. - .38 * exp(-max(sdRR(pt - vec2(0., 9.), hs, R), 0.) / 12.);
+
+  if (sd < 1.5){
+    float dist = max(-sd, 0.);
+    float bezel = min(30., R - 1.);
+    float t = clamp(dist / bezel, 0., 1.);
+    float h = surfaceHeight(t);
+    float dt = .001;
+    float dh = (surfaceHeight(min(t + dt, 1.)) - h) / dt;
+    const float thick = 36.;
+    const float ior = 2.0;
+    float slope = atan(dh * (thick / bezel));
+    float thetaR = asin(clamp(sin(slope) / ior, -1., 1.));
+    float disp = min(h * thick * (tan(slope) - tan(thetaR)), 45.);
+
+    vec2 g = vec2(sdRR(pt + vec2(.5, 0.), hs, R) - sd, sdRR(pt + vec2(0., .5), hs, R) - sd);
+    g = normalize(g + 1e-5);
+
+    // slight per-channel offset for a chromatic fringe
+    vec3 c;
+    c.r = base(p - g * disp * .94).r;
+    c.g = base(p - g * disp).g;
+    c.b = base(p - g * disp * 1.06).b;
+
+    vec2 L = normalize(vec2(.5, -.7));
+    float rimFall = 1. - smoothstep(0., bezel * .4, dist);
+    float spec = pow(abs(dot(g, L)) * rimFall, 1.5);
+    c += vec3(spec * .7);
+    c *= mix(1., .7, (1. - smoothstep(0., bezel * .6, dist)) * .3);
+    c += vec3(smoothstep(0., 2., dist) * (1. - smoothstep(2., 5., dist)) * .12);
+    c += .05 * smoothstep(40., -40., pt.y);
+    c = mix(c, mix(vec3(1.), vec3(.12, .5, 1.), uT), mix(mix(.05, .0, uPress), .35, uT));
+
+    col = mix(col, c, smoothstep(0., 1.5, dist));
+  }
+
+  gl_FragColor = vec4(col, 1.);
+}
+</script>
+
+<script>
+const sceneEl = document.getElementById("scene");
+const canvas = document.getElementById("gl");
+const toggle = document.getElementById("toggle");
+const dot = document.getElementById("dot");
+const statusText = document.getElementById("statusText");
+const valueText = document.getElementById("valueText");
+const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+let isOn = false, pos = 0, vel = 0, press = 0, pressTarget = 0, pulse = 0;
+let dragging = false, moved = false, startX = 0, dragPos = 0;
+
+function setToggle(v){
+  if (v !== isOn) pulse = 1;
+  isOn = v;
+  toggle.setAttribute("aria-checked", String(v));
+  dot.classList.toggle("active", v);
+  statusText.textContent = v ? "System enabled" : "System disabled";
+  valueText.textContent = v ? "ON" : "OFF";
+}
+let suppressClick = false;
+toggle.addEventListener("click", () => { if (!suppressClick) setToggle(!isOn); });
+document.getElementById("turnOn").addEventListener("click", () => setToggle(true));
+document.getElementById("turnOff").addEventListener("click", () => setToggle(false));
+toggle.addEventListener("pointerdown", e => {
+  pressTarget = 1; dragging = true; moved = false; startX = e.clientX;
+  toggle.setPointerCapture(e.pointerId);
+});
+toggle.addEventListener("pointermove", e => {
+  if (!dragging) return;
+  if (!moved && Math.abs(e.clientX - startX) > 4) moved = true;
+  if (moved) {
+    const r = toggle.getBoundingClientRect();
+    dragPos = Math.max(0, Math.min(1, (e.clientX - r.left - 58) / 94));
+  }
+});
+function endDrag(){
+  if (!dragging) return;
+  dragging = false; pressTarget = 0;
+  if (moved) {
+    suppressClick = true;
+    setTimeout(() => suppressClick = false, 0);
+    setToggle(dragPos > .5);
+  }
+}
+["pointerup", "pointercancel"].forEach(ev => toggle.addEventListener(ev, endDrag));
+toggle.addEventListener("keydown", e => { if (e.key === " " || e.key === "Enter") pressTarget = 1; });
+toggle.addEventListener("keyup", () => pressTarget = 0);
+
+const gl = canvas.getContext("webgl", { antialias: false, alpha: false });
+if (!gl) {
+  document.getElementById("nogl").style.display = "grid";
+} else {
+  function sh(type, id){
+    const s = gl.createShader(type);
+    gl.shaderSource(s, document.getElementById(id).textContent);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(s));
+    return s;
+  }
+  const prog = gl.createProgram();
+  gl.attachShader(prog, sh(gl.VERTEX_SHADER, "vs"));
+  gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, "fs"));
+  gl.linkProgram(prog);
+  gl.useProgram(prog);
+
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, "a");
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+  const U = n => gl.getUniformLocation(prog, n);
+  const uSize = U("uSize"), uDpr = U("uDpr"), uT = U("uT"), uPress = U("uPress"), uTime = U("uTime");
+
+  let W = 420, H = 260, dpr = 1;
+  function resize(){
+    const r = sceneEl.getBoundingClientRect();
+    W = r.width; H = r.height;
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+  }
+  new ResizeObserver(resize).observe(sceneEl);
+  resize();
+
+  const t0 = performance.now();
+  function frame(now){
+    const target = isOn ? 1 : 0;
+    if (dragging && moved) { pos += (dragPos - pos) * .3; vel = 0; }
+    else if (reduce) { pos = target; vel = 0; }
+    else {
+      vel += (target - pos) * .012;   // medium spring
+      vel *= .86;
+      pos += vel;
+    }
+    const swell = Math.max(pressTarget, Math.min(1, pulse * 1.5));
+    pulse = Math.max(0, pulse - .013);
+    press += (swell - press) * (swell > press ? .1 : .25);
+    gl.uniform2f(uSize, W, H);
+    gl.uniform1f(uDpr, dpr);
+    gl.uniform1f(uT, Math.max(-.04, Math.min(1.04, pos)));
+    gl.uniform1f(uPress, press);
+    gl.uniform1f(uTime, reduce ? 0 : (now - t0) / 1000);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+</script>
+</body>
+</html>

@@ -3,6 +3,10 @@ import { Project } from '@models/Project';
 import { SkillGroup } from '@models/Skill';
 import { RouterService } from '@/infrastructure/services/RouterService';
 import {
+  destroyLiquidGlassTabBar,
+  initLiquidGlassTabBar,
+} from '@/infrastructure/services/LiquidGlassTabBar';
+import {
   destroyModelSection,
   GALAXY_STATE_EVENT,
   type GalaxyState,
@@ -115,6 +119,7 @@ export class HomeView {
   private renderContent(projects: Project[], skillGroups: SkillGroup[]): void {
     this.removeGalaxyStateListener();
     destroyModelSection();
+    destroyLiquidGlassTabBar();
 
     this.container.innerHTML = `
       ${this.renderNavigation()}
@@ -132,6 +137,7 @@ export class HomeView {
 
     this.attachEventListeners();
     initModelSection();
+    initLiquidGlassTabBar();
   }
 
   /**
@@ -140,7 +146,7 @@ export class HomeView {
   private renderNavigation(): string {
     return `
       <nav class="nav-tabbar" aria-label="Section navigation">
-        <a href="#home" class="nav-link active" data-section="home">Home</a>
+        <a href="#home" class="nav-link active" aria-current="page" data-section="home">Home</a>
         <a href="#about" class="nav-link" data-section="about">About</a>
         <a href="#experience" class="nav-link" data-section="experience">Experience</a>
         <a href="#projects" class="nav-link" data-section="projects">Projects</a>
@@ -733,8 +739,10 @@ export class HomeView {
       const section = (link as HTMLElement).dataset.section;
       if (section === activeSection) {
         link.classList.add('active');
+        link.setAttribute('aria-current', 'page');
       } else {
         link.classList.remove('active');
+        link.removeAttribute('aria-current');
       }
     });
   }
@@ -745,6 +753,7 @@ export class HomeView {
   dispose(): void {
     this.removeGalaxyStateListener();
     destroyModelSection();
+    destroyLiquidGlassTabBar();
     this.viewModel.dispose();
   }
 }
