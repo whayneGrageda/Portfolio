@@ -1,99 +1,27 @@
-const VERTEX_SHADER = `
-attribute vec2 a;
-void main() {
-  gl_Position = vec4(a, 0.0, 1.0);
-}
-`;
-
-const FRAGMENT_SHADER = `
-precision highp float;
-
-uniform vec2 uSize;
-uniform float uDpr;
-uniform float uX;
-uniform float uHW;
-uniform float uHH;
-uniform float uSw;
-uniform float uStr;
-
-float sdRR(vec2 p, vec2 hs, float r) {
-  vec2 q = abs(p) - hs + r;
-  return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
-}
-
-vec4 over(vec4 dst, vec4 src) {
-  float a = src.a + dst.a * (1.0 - src.a);
-  vec3 c = (src.rgb * src.a + dst.rgb * dst.a * (1.0 - src.a)) / max(a, 1e-5);
-  return vec4(c, a);
-}
-
-void main() {
-  vec2 p = vec2(gl_FragCoord.x, uSize.y * uDpr - gl_FragCoord.y) / uDpr;
-  vec2 hs = vec2((uHW + uStr) * (1.0 + 0.04 * uSw), uHH * (1.0 + 0.12 * uSw));
-  float R = hs.y;
-  vec2 pt = p - vec2(uX, uSize.y * 0.5);
-  float sd = sdRR(pt, hs, R);
-
-  if (sd > 2.5) {
-    gl_FragColor = vec4(0.0);
-    return;
-  }
-
-  float dist = max(-sd, 0.0);
-  float aa = 1.0 - smoothstep(-0.75, 1.25, sd);
-  float bezel = min(22.0, R - 1.0);
-
-  vec2 g = vec2(
-    sdRR(pt + vec2(0.5, 0.0), hs, R) - sd,
-    sdRR(pt + vec2(0.0, 0.5), hs, R) - sd
-  );
-  g = normalize(g + vec2(1e-5));
-
-  // Bezel lighting ported from the sidebar/toggle references:
-  // rim falloff, specular key light, inner shade, rim line and top sheen.
-  vec2 L = normalize(vec2(0.5, -0.7));
-  float rimFall = 1.0 - smoothstep(0.0, bezel * 0.4, dist);
-  float spec = pow(abs(dot(g, L)) * rimFall, 1.5);
-  float rim = smoothstep(0.0, 2.0, dist) * (1.0 - smoothstep(2.0, 5.0, dist));
-  float topSheen = smoothstep(hs.y, -hs.y, pt.y);
-  float innerShade = (1.0 - smoothstep(0.0, bezel * 0.6, dist)) * 0.28;
-
-  // A faint outer bloom makes the lifted edge read against a black page.
-  float bloom = exp(-max(sd, 0.0) / 4.5) * (1.0 - smoothstep(0.0, 2.2, sd)) * 0.3;
-
-  float whiteAdd = spec * 0.95 + rim * 0.2 + topSheen * 0.07;
-  float whiteAlpha = 1.0 - 1.0 / (1.0 + whiteAdd);
-
-  vec4 col = vec4(0.0);
-  col = over(col, vec4(0.02, 0.015, 0.01, innerShade * aa));
-  col = over(col, vec4(1.0, 0.975, 0.935, clamp(whiteAlpha, 0.0, 0.94) * aa));
-  col = over(col, vec4(1.0, 0.97, 0.92, bloom * aa));
-
-  gl_FragColor = col;
-}
-`;
-
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const FILTER_ID = 'liquid-glass-lens-filter';
 
-const PILL_EXTRA = 16;
-const PILL_INSET_Y = 4;
+const PILL_EXTRA = 10;
+const PILL_INSET_Y = 6;
 
 /*
- * Refraction model from the liquid-glass references:
- * - rounded-rect SDF gradient
+ * Glass values from archisvaze/liquid-glass (MIT), the reference SVG
+ * implementation of iOS 26 liquid glass:
  * - convex quartic bezel profile
- * - Snell refraction at ior 2.0 with a 28px glass thickness, clamped at 40px
- * The displacement map bends everything behind the pill (page content) while
- * the nav labels stay crisp above the lens, as in the references.
+ * - physical Snell refraction of the bezel slope
+ * - displacement depth = surface height * bezel + glass thickness
+ * The reference defaults (thickness 80, bezel 60, IOR 3.0) are tuned for a
+ * 300x200 draggable pane over photos; at 40px pill height that thickness
+ * produces a ~226px displacement, so thickness is scaled to the pill.
  */
-const LENS_BEZEL_MAX = 22;
-const LENS_THICKNESS = 28;
-const LENS_IOR = 2.0;
-const LENS_MAX_DISPLACEMENT = 40;
-// >= 2 * max displacement so the full +/-40px range encodes without clipping.
-const LENS_MAP_SCALE = 96;
-const LENS_MAP_RESOLUTION = 2;
+const GLASS_THICKNESS = 4;
+const GLASS_BEZEL = 60;
+const GLASS_IOR = 3.0;
+const GLASS_BLUR = 0.3;
+const GLASS_SCALE_RATIO = 1.0;
+const SPECULAR_OPACITY = 0.5;
+const SPECULAR_SATURATION = 4;
+const GLASS_PROFILE_SAMPLES = 128;
 const MAX_MAP_ENTRIES = 120;
 
 type LinkTarget = {
@@ -111,15 +39,182 @@ type PillGeometry = {
   radius: number;
 };
 
-function sdRoundedRect(px: number, py: number, hx: number, hy: number, r: number): number {
-  const qx = Math.abs(px) - hx + r;
-  const qy = Math.abs(py) - hy + r;
-  return Math.min(Math.max(qx, qy), 0) + Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) - r;
-}
+type LensMaps = {
+  disp: string;
+  spec: string;
+};
 
 function surfaceHeight(t: number): number {
   const s = 1 - t;
   return Math.pow(1 - Math.pow(s, 4), 0.25);
+}
+
+/*
+ * Refraction profile from the reference implementation: for each point along
+ * the bezel (t = 0 at the edge), refract the surface normal through the glass
+ * and store the horizontal offset of the exiting ray.
+ */
+function refractionProfile(
+  thickness: number,
+  bezel: number,
+  ior: number,
+  samples: number
+): Float64Array {
+  const eta = 1 / ior;
+  const refract = (nx: number, ny: number): [number, number] | null => {
+    const dot = ny;
+    const k = 1 - eta * eta * (1 - dot * dot);
+    if (k < 0) return null;
+    const sq = Math.sqrt(k);
+    return [-(eta * dot + sq) * nx, eta - (eta * dot + sq) * ny];
+  };
+
+  const profile = new Float64Array(samples);
+  for (let i = 0; i < samples; i++) {
+    const x = i / samples;
+    const y = surfaceHeight(x);
+    const dx = 0.0001;
+    const y2 = surfaceHeight(Math.min(x + dx, 1));
+    const deriv = (y2 - y) / dx;
+    const mag = Math.hypot(deriv, 1);
+    const ref = refract(-deriv / mag, -1 / mag);
+    if (!ref) {
+      profile[i] = 0;
+      continue;
+    }
+    profile[i] = ref[0] * ((y * bezel + thickness) / ref[1]);
+  }
+  return profile;
+}
+
+/*
+ * Displacement map, ported from the reference. Neutral pixels are
+ * (128, 128), the bezel ring encodes the normalized refraction offset and
+ * feDisplacementMap rescales it by its `scale`.
+ */
+function generateDisplacementMap(
+  width: number,
+  height: number,
+  radius: number,
+  bezel: number,
+  profile: Float64Array,
+  maxDisp: number
+): string {
+  const w = Math.max(8, Math.round(width));
+  const h = Math.max(8, Math.round(height));
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+
+  const img = ctx.createImageData(w, h);
+  const d = img.data;
+  for (let i = 0; i < d.length; i += 4) {
+    d[i] = 128;
+    d[i + 1] = 128;
+    d[i + 2] = 0;
+    d[i + 3] = 255;
+  }
+
+  const r = Math.min(radius, w / 2, h / 2);
+  const rSq = r * r;
+  const r1Sq = (r + 1) * (r + 1);
+  const rBSq = Math.max(r - bezel, 0) ** 2;
+  const wB = w - r * 2;
+  const hB = h - r * 2;
+  const samples = profile.length;
+
+  for (let y1 = 0; y1 < h; y1++) {
+    for (let x1 = 0; x1 < w; x1++) {
+      const x = x1 < r ? x1 - r : x1 >= w - r ? x1 - r - wB : 0;
+      const y = y1 < r ? y1 - r : y1 >= h - r ? y1 - r - hB : 0;
+      const dSq = x * x + y * y;
+      if (dSq > r1Sq || dSq < rBSq) continue;
+
+      const dist = Math.sqrt(dSq);
+      const fromSide = r - dist;
+      const op = dSq < rSq ? 1 : 1 - (dist - Math.sqrt(rSq)) / (Math.sqrt(r1Sq) - Math.sqrt(rSq));
+      if (op <= 0 || dist === 0) continue;
+
+      const cos = x / dist;
+      const sin = y / dist;
+      const bi = Math.min(((fromSide / bezel) * samples) | 0, samples - 1);
+      const disp = profile[bi] || 0;
+      const dX = (-cos * disp) / maxDisp;
+      const dY = (-sin * disp) / maxDisp;
+      const idx = (y1 * w + x1) * 4;
+      d[idx] = (128 + dX * 127 * op + 0.5) | 0;
+      d[idx + 1] = (128 + dY * 127 * op + 0.5) | 0;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  return canvas.toDataURL();
+}
+
+/*
+ * Specular highlight mask, ported from the reference: a soft directional
+ * light along the bezel that gets blended over the refracted content.
+ */
+function generateSpecularMap(
+  width: number,
+  height: number,
+  radius: number,
+  bezel: number,
+  angle: number = Math.PI / 3
+): string {
+  const w = Math.max(8, Math.round(width));
+  const h = Math.max(8, Math.round(height));
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+
+  const img = ctx.createImageData(w, h);
+  const d = img.data;
+  d.fill(0);
+
+  const r = Math.min(radius, w / 2, h / 2);
+  const rSq = r * r;
+  const r1Sq = (r + 1) * (r + 1);
+  const rBSq = Math.max(r - bezel, 0) ** 2;
+  const wB = w - r * 2;
+  const hB = h - r * 2;
+  const sv = [Math.cos(angle), Math.sin(angle)];
+
+  for (let y1 = 0; y1 < h; y1++) {
+    for (let x1 = 0; x1 < w; x1++) {
+      const x = x1 < r ? x1 - r : x1 >= w - r ? x1 - r - wB : 0;
+      const y = y1 < r ? y1 - r : y1 >= h - r ? y1 - r - hB : 0;
+      const dSq = x * x + y * y;
+      if (dSq > r1Sq || dSq < rBSq) continue;
+
+      const dist = Math.sqrt(dSq);
+      const fromSide = r - dist;
+      const op = dSq < rSq ? 1 : 1 - (dist - Math.sqrt(rSq)) / (Math.sqrt(r1Sq) - Math.sqrt(rSq));
+      if (op <= 0 || dist === 0) continue;
+
+      const cos = x / dist;
+      const sin = -y / dist;
+      const dot = Math.abs(cos * sv[0] + sin * sv[1]);
+      const edge = Math.sqrt(Math.max(0, 1 - (1 - fromSide) ** 2));
+      const coeff = dot * edge;
+      const col = (255 * coeff) | 0;
+      const alpha = (col * coeff * op) | 0;
+      const idx = (y1 * w + x1) * 4;
+      d[idx] = col;
+      d[idx + 1] = col;
+      d[idx + 2] = col;
+      d[idx + 3] = alpha;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  return canvas.toDataURL();
 }
 
 function supportsSvgBackdropFilter(): boolean {
@@ -137,12 +232,9 @@ class LiquidGlassTabBar {
   private lens: HTMLDivElement | null = null;
   private lensDefs: SVGSVGElement | null = null;
   private lensMapImage: SVGFEImageElement | null = null;
+  private lensSpecImage: SVGFEImageElement | null = null;
+  private lensDisplace: SVGFEDisplacementMapElement | null = null;
   private lensUsesSvgFilter = false;
-
-  private canvas: HTMLCanvasElement | null = null;
-  private gl: WebGLRenderingContext | null = null;
-  private program: WebGLProgram | null = null;
-  private uniforms: Record<string, WebGLUniformLocation | null> = {};
 
   private links: HTMLElement[] = [];
   private targets: LinkTarget[] = [];
@@ -156,7 +248,6 @@ class LiquidGlassTabBar {
   private pulse = 0;
   private width = 1;
   private height = 1;
-  private dpr = 1;
 
   private rafId: number | null = null;
   private resizeObserver: ResizeObserver | null = null;
@@ -167,7 +258,7 @@ class LiquidGlassTabBar {
 
   private lastPillKey = '';
   private lastMapKey = '';
-  private mapCache = new Map<string, string>();
+  private mapCache = new Map<string, LensMaps>();
 
   init(): void {
     const bar = document.querySelector<HTMLElement>('.nav-tabbar');
@@ -195,16 +286,6 @@ class LiquidGlassTabBar {
     if (!this.lensUsesSvgFilter) lens.classList.add('is-fallback');
     bar.appendChild(lens);
     this.lens = lens;
-
-    const canvas = document.createElement('canvas');
-    canvas.className = 'nav-glass-canvas';
-    canvas.setAttribute('aria-hidden', 'true');
-    bar.appendChild(canvas);
-    if (this.setupWebGL(canvas)) {
-      this.canvas = canvas;
-    } else {
-      canvas.remove();
-    }
 
     bar.classList.add('is-liquid');
     this.attachListeners();
@@ -239,15 +320,6 @@ class LiquidGlassTabBar {
     this.cleanups.forEach((cleanup) => cleanup());
     this.cleanups = [];
 
-    if (this.gl && this.program) {
-      this.gl.deleteProgram(this.program);
-    }
-    this.gl = null;
-    this.program = null;
-    this.uniforms = {};
-
-    this.canvas?.remove();
-    this.canvas = null;
     this.lens?.remove();
     this.lens = null;
     this.slab?.remove();
@@ -255,6 +327,8 @@ class LiquidGlassTabBar {
     this.lensDefs?.remove();
     this.lensDefs = null;
     this.lensMapImage = null;
+    this.lensSpecImage = null;
+    this.lensDisplace = null;
 
     this.mapCache.clear();
     this.lastMapKey = '';
@@ -286,13 +360,16 @@ class LiquidGlassTabBar {
 
     const filter = document.createElementNS(SVG_NS, 'filter');
     filter.setAttribute('id', FILTER_ID);
-    filter.setAttribute('x', '0');
-    filter.setAttribute('y', '0');
+    filter.setAttribute('x', '0%');
+    filter.setAttribute('y', '0%');
     filter.setAttribute('width', '100%');
     filter.setAttribute('height', '100%');
     filter.setAttribute('color-interpolation-filters', 'sRGB');
-    filter.setAttribute('filterUnits', 'objectBoundingBox');
-    filter.setAttribute('primitiveUnits', 'userSpaceOnUse');
+
+    const blur = document.createElementNS(SVG_NS, 'feGaussianBlur');
+    blur.setAttribute('in', 'SourceGraphic');
+    blur.setAttribute('stdDeviation', String(GLASS_BLUR));
+    blur.setAttribute('result', 'blurred_source');
 
     const image = document.createElementNS(SVG_NS, 'feImage');
     image.setAttribute('x', '0');
@@ -302,142 +379,63 @@ class LiquidGlassTabBar {
     image.setAttribute('width', '0');
     image.setAttribute('height', '0');
     image.setAttribute('preserveAspectRatio', 'none');
-    image.setAttribute('result', 'map');
+    image.setAttribute('result', 'disp_map');
 
     const displace = document.createElementNS(SVG_NS, 'feDisplacementMap');
-    displace.setAttribute('in', 'SourceGraphic');
-    displace.setAttribute('in2', 'map');
-    displace.setAttribute('scale', String(LENS_MAP_SCALE));
+    displace.setAttribute('in', 'blurred_source');
+    displace.setAttribute('in2', 'disp_map');
+    displace.setAttribute('scale', '1');
     displace.setAttribute('xChannelSelector', 'R');
     displace.setAttribute('yChannelSelector', 'G');
+    displace.setAttribute('result', 'displaced');
 
-    filter.appendChild(image);
+    const saturate = document.createElementNS(SVG_NS, 'feColorMatrix');
+    saturate.setAttribute('in', 'displaced');
+    saturate.setAttribute('type', 'saturate');
+    saturate.setAttribute('values', String(SPECULAR_SATURATION));
+    saturate.setAttribute('result', 'displaced_sat');
 
-    // Reference-style chromatic fringe: red and blue channels refract
-    // slightly less/more than green, visible only along the steep bezel edges.
-    const channels = [
-      { name: 'r', scale: 0.99, matrix: '1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0' },
-      { name: 'g', scale: 1.0, matrix: '0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0' },
-      { name: 'b', scale: 1.01, matrix: '0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0' },
-    ];
-    for (const channel of channels) {
-      const isolate = document.createElementNS(SVG_NS, 'feColorMatrix');
-      isolate.setAttribute('in', 'SourceGraphic');
-      isolate.setAttribute('type', 'matrix');
-      isolate.setAttribute('values', channel.matrix);
-      isolate.setAttribute('result', `${channel.name}Source`);
-      filter.appendChild(isolate);
+    const specImage = document.createElementNS(SVG_NS, 'feImage');
+    specImage.setAttribute('x', '0');
+    specImage.setAttribute('y', '0');
+    specImage.setAttribute('width', '0');
+    specImage.setAttribute('height', '0');
+    specImage.setAttribute('preserveAspectRatio', 'none');
+    specImage.setAttribute('result', 'spec_layer');
 
-      const shift = document.createElementNS(SVG_NS, 'feDisplacementMap');
-      shift.setAttribute('in', `${channel.name}Source`);
-      shift.setAttribute('in2', 'map');
-      shift.setAttribute('scale', String(LENS_MAP_SCALE * channel.scale));
-      shift.setAttribute('xChannelSelector', 'R');
-      shift.setAttribute('yChannelSelector', 'G');
-      shift.setAttribute('result', `${channel.name}Disp`);
-      filter.appendChild(shift);
-    }
+    const specMask = document.createElementNS(SVG_NS, 'feComposite');
+    specMask.setAttribute('in', 'displaced_sat');
+    specMask.setAttribute('in2', 'spec_layer');
+    specMask.setAttribute('operator', 'in');
+    specMask.setAttribute('result', 'spec_masked');
 
-    // Channels are disjoint, so screen blending recombines them additively.
-    const blendRg = document.createElementNS(SVG_NS, 'feBlend');
-    blendRg.setAttribute('in', 'rDisp');
-    blendRg.setAttribute('in2', 'gDisp');
-    blendRg.setAttribute('mode', 'screen');
-    blendRg.setAttribute('result', 'rgDisp');
-    filter.appendChild(blendRg);
+    const specFade = document.createElementNS(SVG_NS, 'feComponentTransfer');
+    specFade.setAttribute('in', 'spec_layer');
+    specFade.setAttribute('result', 'spec_faded');
+    const func = document.createElementNS(SVG_NS, 'feFuncA');
+    func.setAttribute('type', 'linear');
+    func.setAttribute('slope', String(SPECULAR_OPACITY));
+    specFade.appendChild(func);
 
-    const blendRgb = document.createElementNS(SVG_NS, 'feBlend');
-    blendRgb.setAttribute('in', 'rgDisp');
-    blendRgb.setAttribute('in2', 'bDisp');
-    blendRgb.setAttribute('mode', 'screen');
-    blendRgb.setAttribute('result', 'rgbDisp');
-    filter.appendChild(blendRgb);
+    const blendSat = document.createElementNS(SVG_NS, 'feBlend');
+    blendSat.setAttribute('in', 'spec_masked');
+    blendSat.setAttribute('in2', 'displaced');
+    blendSat.setAttribute('mode', 'normal');
+    blendSat.setAttribute('result', 'with_sat');
 
-    const clip = document.createElementNS(SVG_NS, 'feComposite');
-    clip.setAttribute('in', 'rgbDisp');
-    clip.setAttribute('in2', 'SourceGraphic');
-    clip.setAttribute('operator', 'in');
-    filter.appendChild(clip);
+    const blendSpec = document.createElementNS(SVG_NS, 'feBlend');
+    blendSpec.setAttribute('in', 'spec_faded');
+    blendSpec.setAttribute('in2', 'with_sat');
+    blendSpec.setAttribute('mode', 'normal');
 
+    filter.append(blur, image, displace, saturate, specImage, specMask, specFade, blendSat, blendSpec);
     svg.appendChild(filter);
     document.body.appendChild(svg);
 
     this.lensDefs = svg;
     this.lensMapImage = image;
-  }
-
-  private setupWebGL(canvas: HTMLCanvasElement): boolean {
-    const gl = canvas.getContext('webgl', {
-      alpha: true,
-      antialias: false,
-      depth: false,
-      stencil: false,
-      premultipliedAlpha: false,
-      powerPreference: 'high-performance',
-    });
-    if (!gl) return false;
-
-    const program = this.createProgram(gl);
-    if (!program) return false;
-
-    gl.useProgram(program);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-
-    const buffer = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-    const location = gl.getAttribLocation(program, 'a');
-    if (location < 0) return false;
-    gl.enableVertexAttribArray(location);
-    gl.vertexAttribPointer(location, 2, gl.FLOAT, false, 0, 0);
-
-    this.gl = gl;
-    this.program = program;
-    this.uniforms = {
-      uSize: gl.getUniformLocation(program, 'uSize'),
-      uDpr: gl.getUniformLocation(program, 'uDpr'),
-      uX: gl.getUniformLocation(program, 'uX'),
-      uHW: gl.getUniformLocation(program, 'uHW'),
-      uHH: gl.getUniformLocation(program, 'uHH'),
-      uSw: gl.getUniformLocation(program, 'uSw'),
-      uStr: gl.getUniformLocation(program, 'uStr'),
-    };
-    return true;
-  }
-
-  private createProgram(gl: WebGLRenderingContext): WebGLProgram | null {
-    const vertex = this.compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER);
-    const fragment = this.compileShader(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER);
-    if (!vertex || !fragment) return null;
-
-    const program = gl.createProgram();
-    if (!program) return null;
-    gl.attachShader(program, vertex);
-    gl.attachShader(program, fragment);
-    gl.linkProgram(program);
-    gl.deleteShader(vertex);
-    gl.deleteShader(fragment);
-
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      console.error(gl.getProgramInfoLog(program));
-      gl.deleteProgram(program);
-      return null;
-    }
-    return program;
-  }
-
-  private compileShader(gl: WebGLRenderingContext, type: number, source: string): WebGLShader | null {
-    const shader = gl.createShader(type);
-    if (!shader) return null;
-    gl.shaderSource(shader, source);
-    gl.compileShader(shader);
-    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-      console.error(gl.getShaderInfoLog(shader));
-      gl.deleteShader(shader);
-      return null;
-    }
-    return shader;
+    this.lensSpecImage = specImage;
+    this.lensDisplace = displace;
   }
 
   private attachListeners(): void {
@@ -543,17 +541,6 @@ class LiquidGlassTabBar {
     const rect = bar.getBoundingClientRect();
     this.width = Math.max(1, rect.width);
     this.height = Math.max(1, rect.height);
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
-
-    const canvas = this.canvas;
-    const gl = this.gl;
-    if (canvas && gl) {
-      canvas.style.width = `${this.width}px`;
-      canvas.style.height = `${this.height}px`;
-      canvas.width = Math.max(1, Math.round(this.width * this.dpr));
-      canvas.height = Math.max(1, Math.round(this.height * this.dpr));
-      gl.viewport(0, 0, canvas.width, canvas.height);
-    }
 
     this.measure();
     this.updatePill();
@@ -627,86 +614,69 @@ class LiquidGlassTabBar {
 
   private updateLensMap(width: number, height: number): void {
     const mapImage = this.lensMapImage;
-    if (!mapImage) return;
+    const specImage = this.lensSpecImage;
+    const displace = this.lensDisplace;
+    if (!mapImage || !specImage || !displace) return;
 
-    // Quantize size so the displacement map is rebuilt in small steps while the
-    // pill stretches, then lands on the exact rest dimensions.
-    const qw = Math.max(32, Math.round(width / 2) * 2);
-    const qh = Math.max(16, Math.round(height / 2) * 2);
+    // Quantize size so the maps are rebuilt in small steps while the pill
+    // stretches, then land on the exact rest dimensions.
+    const qw = Math.max(32, Math.round(width));
+    const qh = Math.max(16, Math.round(height));
     const key = `${qw}x${qh}`;
     if (key === this.lastMapKey) return;
 
     this.lastMapKey = key;
-    const url = this.buildLensMap(qw, qh);
-    if (!url) return;
-    mapImage.setAttribute('href', url);
-    mapImage.setAttribute('x', '0');
-    mapImage.setAttribute('y', '0');
-    mapImage.setAttribute('width', String(qw));
-    mapImage.setAttribute('height', String(qh));
+    const maps = this.buildLensMaps(qw, qh);
+    if (!maps) return;
+
+    const layers: Array<[SVGFEImageElement, string]> = [
+      [mapImage, maps.disp],
+      [specImage, maps.spec],
+    ];
+    for (const [image, href] of layers) {
+      image.setAttribute('href', href);
+      image.setAttribute('x', '0');
+      image.setAttribute('y', '0');
+      image.setAttribute('width', String(qw));
+      image.setAttribute('height', String(qh));
+    }
+
+    const { maxDisp } = this.lensProfile(qw, qh);
+    displace.setAttribute('scale', (maxDisp * GLASS_SCALE_RATIO).toFixed(3));
   }
 
-  private buildLensMap(cssWidth: number, cssHeight: number): string {
+  private lensProfile(
+    cssWidth: number,
+    cssHeight: number
+  ): { bezel: number; profile: Float64Array; maxDisp: number } {
+    const radius = Math.min(cssWidth, cssHeight) / 2;
+    const bezel = Math.max(1, Math.min(GLASS_BEZEL, radius - 1, Math.min(cssWidth, cssHeight) / 2 - 1));
+    const profile = refractionProfile(GLASS_THICKNESS, bezel, GLASS_IOR, GLASS_PROFILE_SAMPLES);
+    let maxDisp = 1;
+    for (const value of profile) {
+      maxDisp = Math.max(maxDisp, Math.abs(value));
+    }
+    return { bezel, profile, maxDisp };
+  }
+
+  private buildLensMaps(cssWidth: number, cssHeight: number): LensMaps | null {
     const key = `${cssWidth}x${cssHeight}`;
     const cached = this.mapCache.get(key);
     if (cached) return cached;
 
-    const resolution = LENS_MAP_RESOLUTION;
-    const bw = Math.max(8, Math.round(cssWidth * resolution));
-    const bh = Math.max(8, Math.round(cssHeight * resolution));
-    const canvas = document.createElement('canvas');
-    canvas.width = bw;
-    canvas.height = bh;
+    const { bezel, profile, maxDisp } = this.lensProfile(cssWidth, cssHeight);
+    const radius = Math.min(cssWidth, cssHeight) / 2;
+    const disp = generateDisplacementMap(cssWidth, cssHeight, radius, bezel, profile, maxDisp);
+    const spec = generateSpecularMap(cssWidth, cssHeight, radius, bezel * 2.5);
+    if (!disp || !spec) return null;
 
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return '';
-
-    const image = ctx.createImageData(bw, bh);
-    const data = image.data;
-    const halfW = cssWidth / 2;
-    const halfH = cssHeight / 2;
-    const radius = Math.min(halfW, halfH);
-    const bezel = Math.max(1, Math.min(LENS_BEZEL_MAX, radius - 1));
-
-    for (let j = 0; j < bh; j++) {
-      const py = ((j + 0.5) / bh - 0.5) * cssHeight;
-      for (let i = 0; i < bw; i++) {
-        const px = ((i + 0.5) / bw - 0.5) * cssWidth;
-        const sd = sdRoundedRect(px, py, halfW, halfH, radius);
-        const dist = Math.max(-sd, 0);
-        const t = Math.min(Math.max(dist / bezel, 0), 1);
-        const h = surfaceHeight(t);
-        const dt = 0.001;
-        const dh = (surfaceHeight(Math.min(t + dt, 1)) - h) / dt;
-        const slope = Math.atan(dh * (LENS_THICKNESS / bezel));
-        const thetaR = Math.asin(Math.min(Math.max(Math.sin(slope) / LENS_IOR, -1), 1));
-        const displacement = Math.min(
-          h * LENS_THICKNESS * (Math.tan(slope) - Math.tan(thetaR)),
-          LENS_MAX_DISPLACEMENT
-        );
-
-        const gx = sdRoundedRect(px + 0.5, py, halfW, halfH, radius) - sd;
-        const gy = sdRoundedRect(px, py + 0.5, halfW, halfH, radius) - sd;
-        const gl = Math.hypot(gx, gy) + 1e-5;
-        const dx = -(gx / gl) * displacement;
-        const dy = -(gy / gl) * displacement;
-
-        const k = (j * bw + i) * 4;
-        data[k] = Math.max(0, Math.min(255, Math.round((0.5 + dx / LENS_MAP_SCALE) * 255)));
-        data[k + 1] = Math.max(0, Math.min(255, Math.round((0.5 + dy / LENS_MAP_SCALE) * 255)));
-        data[k + 2] = 128;
-        data[k + 3] = 255;
-      }
-    }
-
-    ctx.putImageData(image, 0, 0);
-    const url = canvas.toDataURL('image/png');
-    this.mapCache.set(key, url);
+    const entry: LensMaps = { disp, spec };
+    this.mapCache.set(key, entry);
     if (this.mapCache.size > MAX_MAP_ENTRIES) {
       const oldest = this.mapCache.keys().next().value;
       if (oldest !== undefined) this.mapCache.delete(oldest);
     }
-    return url;
+    return entry;
   }
 
   private frame = (): void => {
@@ -734,29 +704,8 @@ class LiquidGlassTabBar {
     this.pulse = Math.max(0, this.pulse - 0.013);
     this.press += (swell - this.press) * (swell > this.press ? 0.1 : 0.25);
 
-    const geometry = this.updatePill();
-    if (!this.bar?.classList.contains('is-visible')) return;
-    this.draw(geometry);
+    this.updatePill();
   };
-
-  private draw(geometry: PillGeometry): void {
-    const gl = this.gl;
-    const canvas = this.canvas;
-    if (!gl || !canvas) return;
-
-    gl.useProgram(this.program);
-    gl.uniform2f(this.uniforms.uSize, this.width, this.height);
-    gl.uniform1f(this.uniforms.uDpr, this.dpr);
-    gl.uniform1f(this.uniforms.uX, this.posX);
-    gl.uniform1f(this.uniforms.uHW, this.halfWidth);
-    gl.uniform1f(this.uniforms.uHH, geometry.halfHeight);
-    gl.uniform1f(this.uniforms.uSw, this.press);
-    gl.uniform1f(this.uniforms.uStr, geometry.stretch);
-
-    gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-  }
 }
 
 let instance: LiquidGlassTabBar | null = null;
