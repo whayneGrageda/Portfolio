@@ -8,11 +8,11 @@ import {
 } from '@/infrastructure/services/LiquidGlassTabBar';
 import {
   destroyModelSection,
-  GALAXY_STATE_EVENT,
-  type GalaxyState,
+  STAGE_STATE_EVENT,
+  type IntroStageState,
   initModelSection,
   renderModelSection,
-  scrollToGalaxyHero,
+  scrollToIntroHero,
 } from '@/infrastructure/services/ModelSection';
 import { getTechIcon } from '@/utils/techIcons';
 
@@ -24,7 +24,7 @@ export class HomeView {
   private viewModel: HomeViewModel;
   private container: HTMLElement;
   private router: RouterService | null = null;
-  private galaxyStateHandler: ((event: Event) => void) | null = null;
+  private stageStateHandler: ((event: Event) => void) | null = null;
   private scrollSpyCleanup: (() => void) | null = null;
 
   constructor(container: HTMLElement, viewModel: HomeViewModel) {
@@ -118,7 +118,7 @@ export class HomeView {
    * Render main content
    */
   private renderContent(projects: Project[], skillGroups: SkillGroup[]): void {
-    this.removeGalaxyStateListener();
+    this.removeStageStateListener();
     destroyModelSection();
     destroyLiquidGlassTabBar();
 
@@ -557,7 +557,7 @@ export class HomeView {
         e.preventDefault();
         const section = (e.currentTarget as HTMLElement).dataset.section;
         if (section === 'home') {
-          scrollToGalaxyHero();
+          scrollToIntroHero();
         } else if (section) {
           this.viewModel.navigateToSection(section);
         }
@@ -565,7 +565,7 @@ export class HomeView {
       });
     });
 
-    this.setupGalaxyNavigation();
+    this.setupStageNavigation();
 
     // Setup scroll animations
     this.setupScrollAnimations();
@@ -586,24 +586,24 @@ export class HomeView {
   }
 
   /**
-   * Show the tab bar only after the galaxy pin completes.
+   * Show the tab bar only after the intro pin completes.
    */
-  private setupGalaxyNavigation(): void {
-    this.removeGalaxyStateListener();
+  private setupStageNavigation(): void {
+    this.removeStageStateListener();
     const tabBar = document.querySelector<HTMLElement>('.nav-tabbar');
     if (!tabBar) return;
 
-    this.galaxyStateHandler = (event: Event) => {
-      const state = (event as CustomEvent<GalaxyState>).detail;
+    this.stageStateHandler = (event: Event) => {
+      const state = (event as CustomEvent<IntroStageState>).detail;
       tabBar.classList.toggle('is-visible', state.complete);
     };
-    window.addEventListener(GALAXY_STATE_EVENT, this.galaxyStateHandler);
+    window.addEventListener(STAGE_STATE_EVENT, this.stageStateHandler);
   }
 
-  private removeGalaxyStateListener(): void {
-    if (!this.galaxyStateHandler) return;
-    window.removeEventListener(GALAXY_STATE_EVENT, this.galaxyStateHandler);
-    this.galaxyStateHandler = null;
+  private removeStageStateListener(): void {
+    if (!this.stageStateHandler) return;
+    window.removeEventListener(STAGE_STATE_EVENT, this.stageStateHandler);
+    this.stageStateHandler = null;
   }
 
   /**
@@ -767,7 +767,7 @@ export class HomeView {
   dispose(): void {
     this.scrollSpyCleanup?.();
     this.scrollSpyCleanup = null;
-    this.removeGalaxyStateListener();
+    this.removeStageStateListener();
     destroyModelSection();
     destroyLiquidGlassTabBar();
     this.viewModel.dispose();

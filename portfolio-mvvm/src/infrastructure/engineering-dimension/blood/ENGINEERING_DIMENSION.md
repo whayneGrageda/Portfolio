@@ -1,0 +1,137 @@
+# Engineering Dimension
+
+A standalone, interactive architectural visualization: a deep-black sci-fi
+sanctum built around a monumental champagne-gold dimensional ring, floating
+graphite platforms, sweeping spline bridges, impossible staircases and
+suspended geometric monoliths fading into warm haze.
+
+The scene is **Blood-first**: `src/main.blood` procedurally generates every
+vertex, material parameter, light and camera matrix. The browser shell only
+draws what Blood returns, using raw WebGL2 (no Three.js or other 3D library).
+
+## Open
+
+Open `web/index.html` directly in a modern browser (it embeds the compiled
+WASM module, so `file://` works with no server), or serve the folder:
+
+```powershell
+npx serve web
+```
+
+### Interaction
+
+| Input | Effect |
+| --- | --- |
+| Scroll wheel / trackpad | Travelling camera along the curved approach path (reversible) |
+| Mouse move | Subtle parallax shift of camera and view target |
+| Arrow keys / PageUp / PageDown / Space | Step camera along the path |
+| Home / End | Jump to start / end of the path |
+| Touch drag (vertical) | Traverse the path; horizontal drag nudges the view |
+
+The HUD shows the title, a scroll-progress rail and a minimal hint; there is no
+site chrome, navigation or content beyond the visualization.
+
+## Build
+
+Prerequisites: Blood 0.0.28 (with the `wasm32-unknown-unknown` toolchain) and
+Node.js (only for embedding the WASM bytes).
+
+```powershell
+# from this folder, with blood on PATH and BLOOD_CC / BLOOD_CPU configured
+blood check
+blood build --target wasm32-unknown-unknown --emit cdylib -o web\scene.wasm
+node tools\embed-wasm.cjs     # writes web\scene-wasm.js from web\scene.wasm
+```
+
+Or run `tools\build.ps1`, which performs all three steps.
+
+`web/scene-wasm.js` is generated: it is the base64 of `web/scene.wasm`, which is
+why the prototype runs from `file://` without fetch or a bundler.
+
+## Architecture
+
+```
+src/main.blood        Procedural scene, materials, lights, camera (Blood)
+web/index.html        Canvas + minimal HUD
+web/renderer.js       WebGL2 renderer, shaders and interaction
+web/scene.wasm        Compiled Blood cdylib (WASM)
+web/scene-wasm.js     Generated base64 embed of scene.wasm
+tools/embed-wasm.cjs  WASM -> JS embed step
+tools/build.ps1       One-shot check + build + embed
+```
+
+### Blood scene (`src/main.blood`)
+
+- **Beveled primitives** — `add_rbox_axes` builds six inset faces, twelve
+  quarter-round edge strips and eight spherical corner patches with smooth
+  normals (1–3 bevel segments for different levels of detail).
+- **Swept profiles** — the dimensional ring is a continuous rounded-rectangle
+  band swept around the circle (plus brushed liner, satin-titanium rim, radial
+  connectors, eight clamp collars and a luminous inner filament). Bridges are
+  swept rounded deck profiles with inlaid glass tops and light lines; the
+  cradle seats the ring on the dais.
+- **Spline paths** — bridges follow Bezier curves with parallel frames; tube
+  rails, posts, stair stringers, handrails and a continuous luminous thread are
+  swept along those frames. Stair treads follow curved, looping paths.
+- **Platforms** — rounded graphite plinths, smoked-glass decks, continuous
+  wrap-around gold/titanium belt tubes, inlaid perimeter light lines, soft
+  underglow and deep ribs.
+- **Tied suspended elements** — canopies, octahedra and portal frames are
+  anchored by cables, masts or platforms so nothing reads as randomly floating.
+- **Materials** — polished champagne gold, brushed gold, satin titanium,
+  graphite, smoked black glass, obsidian, plus dedicated emissive materials.
+  All parameters are per-vertex.
+- **Exports** — `scene_vertex_count`, `fill_scene`, `fill_lights`,
+  `update_camera` (the WASM ABI is declared in `package.blood`).
+
+### Renderer (`web/renderer.js`)
+
+- Single interleaved VBO (13 floats/vertex: position, normal, colour,
+  metal/rough/emission, flow coordinate); 280k vertices, one draw call per pass.
+- **PBR** GGX specular + Lambert diffuse, metallic Fresnel, 16 procedural point
+  samples and a hemisphere ambient term.
+- **Procedural variation** — world-space value noise drives albedo patina,
+  roughness breakup, directional brushing on metals and a small micro-normal
+  tilt on brushed surfaces; kept low-frequency so nothing sparkles or aliases.
+- **Procedural environment** — a dark studio dome with warm/cool softboxes, a
+  broad warm hall fill, ceiling strips for satin surfaces, and an **analytic
+  reflection of the dimensional ring** (plane `z = -31`) so glass decks and
+  metals pick up the ring's gold band and luminous filament.
+- **Shadows (PCSS)** — a 4096² shadow map is auto-fitted to the architecture
+  bounds and rendered once (static key light). A wide blocker search estimates
+  the occluder distance, then a variable-radius disc filter produces the
+  penumbra: crisp at contact, broad and soft with distance. Depth is stored in
+  a hardware-filtered R32F target when supported, with a depth-texture fallback.
+  Normal-offset lookups plus slope-scaled depth bias remove acne/peter-panning.
+- **Ambient occlusion** — a half-resolution depth-based pass writes two
+  channels: broad cavity occlusion (1.3-unit radius) and a short contact channel
+  (0.3-unit radius) for creases, intersections and grounding. AO modulates
+  diffuse, ambient and indirect/specular separately, so it grounds geometry
+  without turning shadows muddy.
+- **Anti-aliasing** — 4× MSAA HDR (RGBA16F) main pass resolved to a sampleable
+  texture, with graceful fall-back to a single-sample target or 8-bit AOVs.
+- **Atmosphere & post** — exp² depth fog with a warm haze pocket around the
+  ring, an atmospheric backdrop glow behind the ring, subtle depth of field
+  focused on the ring, two-step soft bloom with a bright-pass threshold,
+  ACES tonemapping, gentle warm grade, vignette and fine grain.
+- **Camera** — critically damped spring smoothing (no overshoot) on scroll and
+  mouse input; Blood evaluates the camera from the eased values each frame.
+
+### Debug hooks
+
+- `?exposure=1.4` overrides the composite exposure (0.2–6) for inspection.
+- `window.__engdim.info()` reports targets, active features (MSAA/AO/DOF/shadow
+  map format/fitted shadow bounds) and camera state.
+- `window.__engdim.setScroll(value, immediate)` / `setMouse(x, y, immediate)`
+  set input deterministically for automated screenshots.
+
+## Visual checks
+
+Captured from the headless SwiftShader pipeline at 1440×900 (file://):
+
+- default view (`scroll = 0.28`)
+- approach overview (`scroll = 0`)
+- ring pass-by (`scroll = 0.45`, `0.70`, `0.85`)
+- portrait 430×900 layout
+- `?exposure=3.0` diagnostic captures used to inspect shadow softness, AO and
+  the absence of acne or peter-panning

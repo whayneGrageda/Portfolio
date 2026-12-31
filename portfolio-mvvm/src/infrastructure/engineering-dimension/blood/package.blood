@@ -1,0 +1,6 @@
+﻿Package {
+    name: "engineering_dimension"
+    src: "src"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["scene_vertex_count", "fill_scene", "fill_lights", "update_camera"] }
+}

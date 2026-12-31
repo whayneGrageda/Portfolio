@@ -1,0 +1,1737 @@
+﻿namespace engineering_dimension
+
+// Engineering Dimension — procedural scene, lighting and cinematic camera.
+// The browser shell only provides WebGL2; geometry, materials, lights and camera
+// motion are generated here in Blood.
+//
+// Geometry primitives are built from rounded/bevelled boxes, rounded profile
+// sweeps and swept tube paths so that edges catch light naturally and long
+// structures read as continuous, precision-engineered forms.
+
+const PI: f32 = 3.141592653589793f32
+const TAU: f32 = 6.283185307179586f32
+const HALF_PI: f32 = 1.5707963267948966f32
+const FLOW_NONE: f32 = -1000.0f32
+
+@derive(Copy)
+priv struct V3 {
+    x: f32
+    y: f32
+    z: f32
+}
+
+@derive(Copy)
+priv struct Mat {
+    r: f32
+    g: f32
+    b: f32
+    metal: f32
+    rough: f32
+}
+
+@derive(Copy)
+priv struct Frame {
+    p: V3
+    t: V3
+    r: V3
+    u: V3
+}
+
+priv struct Builder {
+    v: Vec<f32>
+}
+
+priv fn v3(x: f32, y: f32, z: f32) -> V3 {
+    V3 { x: x, y: y, z: z }
+}
+
+priv fn vadd(a: V3, b: V3) -> V3 {
+    V3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }
+}
+
+priv fn vsub(a: V3, b: V3) -> V3 {
+    V3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }
+}
+
+priv fn vscale(a: V3, s: f32) -> V3 {
+    V3 { x: a.x * s, y: a.y * s, z: a.z * s }
+}
+
+priv fn vdot(a: V3, b: V3) -> f32 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+priv fn vcross(a: V3, b: V3) -> V3 {
+    V3 {
+        x: a.y * b.z - a.z * b.y,
+        y: a.z * b.x - a.x * b.z,
+        z: a.x * b.y - a.y * b.x,
+    }
+}
+
+priv fn vlen(a: V3) -> f32 {
+    std.f32.sqrt(a.x * a.x + a.y * a.y + a.z * a.z)
+}
+
+priv fn vnorm(a: V3) -> V3 {
+    let l = vlen(a)
+    if l < 0.00001f32 {
+        v3(0.0f32, 1.0f32, 0.0f32)
+    } else {
+        vscale(a, 1.0f32 / l)
+    }
+}
+
+priv fn clampf(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+
+priv fn minf(a: f32, b: f32) -> f32 {
+    if a < b {
+        a
+    } else {
+        b
+    }
+}
+
+priv fn maxf(a: f32, b: f32) -> f32 {
+    if a > b {
+        a
+    } else {
+        b
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Materials
+// Albedo values are authored in display space (linearised in the shader).
+// Roughness/metal drive the PBR response; the shader adds procedural variation.
+// ----------------------------------------------------------------------------
+
+priv fn mat(r: f32, g: f32, b: f32, metal: f32, rough: f32) -> Mat {
+    Mat { r: r, g: g, b: b, metal: metal, rough: rough }
+}
+
+// Polished champagne gold — the dimensional ring and primary accents.
+priv fn mat_gold() -> Mat {
+    mat(0.90f32, 0.80f32, 0.62f32, 0.97f32, 0.20f32)
+}
+
+// Brushed champagne gold — rails, belts, collars, edge reveals.
+priv fn mat_brushed_gold() -> Mat {
+    mat(0.84f32, 0.73f32, 0.55f32, 0.94f32, 0.38f32)
+}
+
+// Satin titanium — clamps, fine structure, hardware.
+priv fn mat_titanium() -> Mat {
+    mat(0.58f32, 0.56f32, 0.52f32, 0.93f32, 0.30f32)
+}
+
+priv fn mat_titanium_dark() -> Mat {
+    mat(0.33f32, 0.32f32, 0.30f32, 0.88f32, 0.38f32)
+}
+
+// Graphite anodised metal — platforms, decks, structural bodies.
+priv fn mat_black_metal() -> Mat {
+    mat(0.27f32, 0.26f32, 0.25f32, 0.70f32, 0.38f32)
+}
+
+priv fn mat_black_metal_deep() -> Mat {
+    mat(0.18f32, 0.175f32, 0.17f32, 0.62f32, 0.48f32)
+}
+
+// Smoked black glass — glossy decks with strong grazing reflections.
+priv fn mat_black_glass() -> Mat {
+    mat(0.11f32, 0.125f32, 0.155f32, 0.32f32, 0.06f32)
+}
+
+priv fn mat_floor() -> Mat {
+    mat(0.085f32, 0.092f32, 0.11f32, 0.42f32, 0.15f32)
+}
+
+priv fn mat_obsidian() -> Mat {
+    mat(0.07f32, 0.075f32, 0.09f32, 0.50f32, 0.32f32)
+}
+
+priv fn mat_monolith() -> Mat {
+    mat(0.21f32, 0.20f32, 0.19f32, 0.62f32, 0.46f32)
+}
+
+priv fn mat_distant() -> Mat {
+    mat(0.13f32, 0.125f32, 0.12f32, 0.50f32, 0.55f32)
+}
+
+// Luminous champagne light channels.
+priv fn mat_flow() -> Mat {
+    mat(1.0f32, 0.80f32, 0.56f32, 0.12f32, 0.32f32)
+}
+
+priv fn mat_glow_ring() -> Mat {
+    mat(1.0f32, 0.82f32, 0.58f32, 0.10f32, 0.26f32)
+}
+
+// Fine architectural seams / distant beacons.
+priv fn mat_emissive_seam() -> Mat {
+    mat(1.0f32, 0.80f32, 0.58f32, 0.20f32, 0.34f32)
+}
+
+// ----------------------------------------------------------------------------
+// Vertex emission
+// ----------------------------------------------------------------------------
+
+priv fn push_vertex(mut b: Builder, p: V3, n: V3, m: Mat, emis: f32, flow: f32) {
+    b.v.push(p.x)
+    b.v.push(p.y)
+    b.v.push(p.z)
+    b.v.push(n.x)
+    b.v.push(n.y)
+    b.v.push(n.z)
+    b.v.push(m.r)
+    b.v.push(m.g)
+    b.v.push(m.b)
+    b.v.push(m.metal)
+    b.v.push(m.rough)
+    b.v.push(emis)
+    b.v.push(flow)
+}
+
+priv fn emit_tri(mut b: Builder, p0: V3, p1: V3, p2: V3, m: Mat, emis: f32, flow: f32) {
+    let n = vnorm(vcross(vsub(p1, p0), vsub(p2, p0)))
+    push_vertex(mut b, p0, n, m, emis, flow)
+    push_vertex(mut b, p1, n, m, emis, flow)
+    push_vertex(mut b, p2, n, m, emis, flow)
+}
+
+priv fn emit_quad(
+    mut b: Builder,
+    p0: V3,
+    p1: V3,
+    p2: V3,
+    p3: V3,
+    n: V3,
+    m: Mat,
+    emis: f32,
+    flow: f32,
+) {
+    push_vertex(mut b, p0, n, m, emis, flow)
+    push_vertex(mut b, p1, n, m, emis, flow)
+    push_vertex(mut b, p2, n, m, emis, flow)
+    push_vertex(mut b, p0, n, m, emis, flow)
+    push_vertex(mut b, p2, n, m, emis, flow)
+    push_vertex(mut b, p3, n, m, emis, flow)
+}
+
+priv fn emit_quad_flow(
+    mut b: Builder,
+    p0: V3,
+    p1: V3,
+    p2: V3,
+    p3: V3,
+    n: V3,
+    m: Mat,
+    emis: f32,
+    f0: f32,
+    f1: f32,
+    f2: f32,
+    f3: f32,
+) {
+    push_vertex(mut b, p0, n, m, emis, f0)
+    push_vertex(mut b, p1, n, m, emis, f1)
+    push_vertex(mut b, p2, n, m, emis, f2)
+    push_vertex(mut b, p0, n, m, emis, f0)
+    push_vertex(mut b, p2, n, m, emis, f2)
+    push_vertex(mut b, p3, n, m, emis, f3)
+}
+
+priv fn emit_quad_smooth(
+    mut b: Builder,
+    p0: V3,
+    p1: V3,
+    p2: V3,
+    p3: V3,
+    n0: V3,
+    n1: V3,
+    n2: V3,
+    n3: V3,
+    m: Mat,
+    emis: f32,
+    f0: f32,
+    f1: f32,
+    f2: f32,
+    f3: f32,
+) {
+    push_vertex(mut b, p0, n0, m, emis, f0)
+    push_vertex(mut b, p1, n1, m, emis, f1)
+    push_vertex(mut b, p2, n2, m, emis, f2)
+    push_vertex(mut b, p0, n0, m, emis, f0)
+    push_vertex(mut b, p2, n2, m, emis, f2)
+    push_vertex(mut b, p3, n3, m, emis, f3)
+}
+
+// ----------------------------------------------------------------------------
+// Rounded box: six inset flat faces, twelve smooth quarter-round edge strips
+// and eight smooth spherical corner patches. `segs` is the bevel subdivision
+// (1 = soft chamfer, 2 = rounded, 3 = hero finish).
+// ----------------------------------------------------------------------------
+
+priv fn axis_pt(c: V3, nx: V3, ny: V3, nz: V3, px: f32, py: f32, pz: f32) -> V3 {
+    vadd(c, vadd(vscale(nx, px), vadd(vscale(ny, py), vscale(nz, pz))))
+}
+
+priv fn axis_n(nx: V3, ny: V3, nz: V3, ax: f32, ay: f32, az: f32) -> V3 {
+    vadd(vscale(nx, ax), vadd(vscale(ny, ay), vscale(nz, az)))
+}
+
+priv fn add_rbox_axes(
+    mut b: Builder,
+    c: V3,
+    nx: V3,
+    ny: V3,
+    nz: V3,
+    hx: f32,
+    hy: f32,
+    hz: f32,
+    r_in: f32,
+    segs: u64,
+    m: Mat,
+    emis: f32,
+    flow: f32,
+) {
+    let rm = minf(hx, minf(hy, hz))
+    let r = clampf(r_in, 0.002f32, rm * 0.90f32)
+    let ix = hx - r
+    let iy = hy - r
+    let iz = hz - r
+    let nxm = vscale(nx, -1.0f32)
+    let nym = vscale(ny, -1.0f32)
+    let nzm = vscale(nz, -1.0f32)
+
+    // Flat inner faces.
+    emit_quad(mut b, axis_pt(c, nx, ny, nz, hx, -iy, -iz), axis_pt(c, nx, ny, nz, hx, iy, -iz), axis_pt(c, nx, ny, nz, hx, iy, iz), axis_pt(c, nx, ny, nz, hx, -iy, iz), nx, m, emis, flow)
+    emit_quad(mut b, axis_pt(c, nx, ny, nz, -hx, -iy, -iz), axis_pt(c, nx, ny, nz, -hx, -iy, iz), axis_pt(c, nx, ny, nz, -hx, iy, iz), axis_pt(c, nx, ny, nz, -hx, iy, -iz), nxm, m, emis, flow)
+    emit_quad(mut b, axis_pt(c, nx, ny, nz, -ix, hy, -iz), axis_pt(c, nx, ny, nz, ix, hy, -iz), axis_pt(c, nx, ny, nz, ix, hy, iz), axis_pt(c, nx, ny, nz, -ix, hy, iz), ny, m, emis, flow)
+    emit_quad(mut b, axis_pt(c, nx, ny, nz, -ix, -hy, -iz), axis_pt(c, nx, ny, nz, -ix, -hy, iz), axis_pt(c, nx, ny, nz, ix, -hy, iz), axis_pt(c, nx, ny, nz, ix, -hy, -iz), nym, m, emis, flow)
+    emit_quad(mut b, axis_pt(c, nx, ny, nz, -ix, -iy, hz), axis_pt(c, nx, ny, nz, ix, -iy, hz), axis_pt(c, nx, ny, nz, ix, iy, hz), axis_pt(c, nx, ny, nz, -ix, iy, hz), nz, m, emis, flow)
+    emit_quad(mut b, axis_pt(c, nx, ny, nz, -ix, -iy, -hz), axis_pt(c, nx, ny, nz, -ix, iy, -hz), axis_pt(c, nx, ny, nz, ix, iy, -hz), axis_pt(c, nx, ny, nz, ix, -iy, -hz), nzm, m, emis, flow)
+
+    // Edge strips running along Z (between X and Y signs).
+    for si in 0..2u64 {
+        let sx = if si == 0u64 { -1.0f32 } else { 1.0f32 }
+        for sj in 0..2u64 {
+            let sy = if sj == 0u64 { -1.0f32 } else { 1.0f32 }
+            for k in 0..segs {
+                let a0 = (k.to_f32() / segs.to_f32()) * HALF_PI
+                let a1 = ((k + 1u64).to_f32() / segs.to_f32()) * HALF_PI
+                let c0 = std.f32.cos(a0)
+                let s0 = std.f32.sin(a0)
+                let c1 = std.f32.cos(a1)
+                let s1 = std.f32.sin(a1)
+                let p00 = axis_pt(c, nx, ny, nz, sx * (ix + r * c0), sy * (iy + r * s0), -iz)
+                let p01 = axis_pt(c, nx, ny, nz, sx * (ix + r * c1), sy * (iy + r * s1), -iz)
+                let p11 = axis_pt(c, nx, ny, nz, sx * (ix + r * c1), sy * (iy + r * s1), iz)
+                let p10 = axis_pt(c, nx, ny, nz, sx * (ix + r * c0), sy * (iy + r * s0), iz)
+                let n0 = axis_n(nx, ny, nz, sx * c0, sy * s0, 0.0f32)
+                let n1 = axis_n(nx, ny, nz, sx * c1, sy * s1, 0.0f32)
+                emit_quad_smooth(mut b, p00, p01, p11, p10, n0, n1, n1, n0, m, emis, flow, flow, flow, flow)
+            }
+        }
+    }
+
+    // Edge strips running along X (between Y and Z signs).
+    for si in 0..2u64 {
+        let sy = if si == 0u64 { -1.0f32 } else { 1.0f32 }
+        for sj in 0..2u64 {
+            let sz = if sj == 0u64 { -1.0f32 } else { 1.0f32 }
+            for k in 0..segs {
+                let a0 = (k.to_f32() / segs.to_f32()) * HALF_PI
+                let a1 = ((k + 1u64).to_f32() / segs.to_f32()) * HALF_PI
+                let c0 = std.f32.cos(a0)
+                let s0 = std.f32.sin(a0)
+                let c1 = std.f32.cos(a1)
+                let s1 = std.f32.sin(a1)
+                let p00 = axis_pt(c, nx, ny, nz, -ix, sy * (iy + r * c0), sz * (iz + r * s0))
+                let p01 = axis_pt(c, nx, ny, nz, ix, sy * (iy + r * c0), sz * (iz + r * s0))
+                let p11 = axis_pt(c, nx, ny, nz, ix, sy * (iy + r * c1), sz * (iz + r * s1))
+                let p10 = axis_pt(c, nx, ny, nz, -ix, sy * (iy + r * c1), sz * (iz + r * s1))
+                let n0 = axis_n(nx, ny, nz, 0.0f32, sy * c0, sz * s0)
+                let n1 = axis_n(nx, ny, nz, 0.0f32, sy * c1, sz * s1)
+                emit_quad_smooth(mut b, p00, p01, p11, p10, n0, n1, n1, n0, m, emis, flow, flow, flow, flow)
+            }
+        }
+    }
+
+    // Edge strips running along Y (between X and Z signs).
+    for si in 0..2u64 {
+        let sx = if si == 0u64 { -1.0f32 } else { 1.0f32 }
+        for sj in 0..2u64 {
+            let sz = if sj == 0u64 { -1.0f32 } else { 1.0f32 }
+            for k in 0..segs {
+                let a0 = (k.to_f32() / segs.to_f32()) * HALF_PI
+                let a1 = ((k + 1u64).to_f32() / segs.to_f32()) * HALF_PI
+                let c0 = std.f32.cos(a0)
+                let s0 = std.f32.sin(a0)
+                let c1 = std.f32.cos(a1)
+                let s1 = std.f32.sin(a1)
+                let p00 = axis_pt(c, nx, ny, nz, sx * (ix + r * c0), -iy, sz * (iz + r * s0))
+                let p01 = axis_pt(c, nx, ny, nz, sx * (ix + r * c0), iy, sz * (iz + r * s0))
+                let p11 = axis_pt(c, nx, ny, nz, sx * (ix + r * c1), iy, sz * (iz + r * s1))
+                let p10 = axis_pt(c, nx, ny, nz, sx * (ix + r * c1), -iy, sz * (iz + r * s1))
+                let n0 = axis_n(nx, ny, nz, sx * c0, 0.0f32, sz * s0)
+                let n1 = axis_n(nx, ny, nz, sx * c1, 0.0f32, sz * s1)
+                emit_quad_smooth(mut b, p00, p01, p11, p10, n0, n1, n1, n0, m, emis, flow, flow, flow, flow)
+            }
+        }
+    }
+
+    // Spherical corner patches.
+    for si in 0..2u64 {
+        let sx = if si == 0u64 { -1.0f32 } else { 1.0f32 }
+        for sj in 0..2u64 {
+            let sy = if sj == 0u64 { -1.0f32 } else { 1.0f32 }
+            for sk in 0..2u64 {
+                let sz = if sk == 0u64 { -1.0f32 } else { 1.0f32 }
+                let cc = axis_pt(c, nx, ny, nz, sx * ix, sy * iy, sz * iz)
+                for it in 0..segs {
+                    let t0 = (it.to_f32() / segs.to_f32()) * HALF_PI
+                    let t1 = ((it + 1u64).to_f32() / segs.to_f32()) * HALF_PI
+                    let ct0 = std.f32.cos(t0)
+                    let st0 = std.f32.sin(t0)
+                    let ct1 = std.f32.cos(t1)
+                    let st1 = std.f32.sin(t1)
+                    for jp in 0..segs {
+                        let p0 = (jp.to_f32() / segs.to_f32()) * HALF_PI
+                        let p1 = ((jp + 1u64).to_f32() / segs.to_f32()) * HALF_PI
+                        let cp0 = std.f32.cos(p0)
+                        let sp0 = std.f32.sin(p0)
+                        let cp1 = std.f32.cos(p1)
+                        let sp1 = std.f32.sin(p1)
+                        let l00 = axis_n(nx, ny, nz, sx * ct0 * cp0, sy * ct0 * sp0, sz * st0)
+                        let l01 = axis_n(nx, ny, nz, sx * ct0 * cp1, sy * ct0 * sp1, sz * st0)
+                        let l10 = axis_n(nx, ny, nz, sx * ct1 * cp0, sy * ct1 * sp0, sz * st1)
+                        let l11 = axis_n(nx, ny, nz, sx * ct1 * cp1, sy * ct1 * sp1, sz * st1)
+                        let q00 = vadd(cc, vscale(l00, r))
+                        let q01 = vadd(cc, vscale(l01, r))
+                        let q11 = vadd(cc, vscale(l11, r))
+                        let q10 = vadd(cc, vscale(l10, r))
+                        emit_quad_smooth(mut b, q00, q01, q11, q10, l00, l01, l11, l10, m, emis, flow, flow, flow, flow)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn add_rbox(
+    mut b: Builder,
+    cx: f32,
+    cy: f32,
+    cz: f32,
+    hx: f32,
+    hy: f32,
+    hz: f32,
+    r: f32,
+    segs: u64,
+    m: Mat,
+    emis: f32,
+) {
+    add_rbox_axes(
+        mut b,
+        v3(cx, cy, cz),
+        v3(1.0f32, 0.0f32, 0.0f32),
+        v3(0.0f32, 1.0f32, 0.0f32),
+        v3(0.0f32, 0.0f32, 1.0f32),
+        hx,
+        hy,
+        hz,
+        r,
+        segs,
+        m,
+        emis,
+        FLOW_NONE,
+    )
+}
+
+priv fn add_rbox_rot(
+    mut b: Builder,
+    c: V3,
+    yaw: f32,
+    roll: f32,
+    hx: f32,
+    hy: f32,
+    hz: f32,
+    r: f32,
+    segs: u64,
+    m: Mat,
+    emis: f32,
+) {
+    let cy = std.f32.cos(yaw)
+    let sy = std.f32.sin(yaw)
+    let cr = std.f32.cos(roll)
+    let sr = std.f32.sin(roll)
+    let up = v3(0.0f32, 1.0f32, 0.0f32)
+    let ax0 = v3(cy, 0.0f32, -sy)
+    let az0 = v3(sy, 0.0f32, cy)
+    let ax = vnorm(vadd(vscale(ax0, cr), vscale(up, sr)))
+    let ay = vnorm(vsub(vscale(up, cr), vscale(ax0, sr)))
+    add_rbox_axes(mut b, c, ax, ay, az0, hx, hy, hz, r, segs, m, emis, FLOW_NONE)
+}
+
+// ----------------------------------------------------------------------------
+// Tubes and swept paths
+// ----------------------------------------------------------------------------
+
+priv fn add_tube(mut b: Builder, a: V3, c: V3, radius: f32, sides: u64, m: Mat, emis: f32) {
+    let delta = vsub(c, a)
+    let len = vlen(delta)
+    if len < 0.0005f32 {
+        return
+    }
+    let dir = vscale(delta, 1.0f32 / len)
+    let helper = if std.f32.abs(dir.y) > 0.92f32 {
+        v3(1.0f32, 0.0f32, 0.0f32)
+    } else {
+        v3(0.0f32, 1.0f32, 0.0f32)
+    }
+    let right = vnorm(vcross(dir, helper))
+    let up = vnorm(vcross(right, dir))
+    for j in 0..sides {
+        let a0 = (j.to_f32() / sides.to_f32()) * TAU
+        let a1 = ((j + 1u64).to_f32() / sides.to_f32()) * TAU
+        let n0 = vadd(vscale(right, std.f32.cos(a0)), vscale(up, std.f32.sin(a0)))
+        let n1 = vadd(vscale(right, std.f32.cos(a1)), vscale(up, std.f32.sin(a1)))
+        let pA0 = vadd(a, vscale(n0, radius))
+        let pA1 = vadd(a, vscale(n1, radius))
+        let pC1 = vadd(c, vscale(n1, radius))
+        let pC0 = vadd(c, vscale(n0, radius))
+        emit_quad_smooth(mut b, pA0, pA1, pC1, pC0, n0, n1, n1, n0, m, emis, FLOW_NONE, FLOW_NONE, FLOW_NONE, FLOW_NONE)
+    }
+}
+
+priv fn frame_push(mut v: Vec<f32>, f: Frame) {
+    v.push(f.p.x)
+    v.push(f.p.y)
+    v.push(f.p.z)
+    v.push(f.t.x)
+    v.push(f.t.y)
+    v.push(f.t.z)
+    v.push(f.r.x)
+    v.push(f.r.y)
+    v.push(f.r.z)
+    v.push(f.u.x)
+    v.push(f.u.y)
+    v.push(f.u.z)
+}
+
+priv fn frame_get(v: Vec<f32>, i: u64) -> Frame {
+    let o = i * 12u64
+    Frame {
+        p: v3(v[o], v[o + 1u64], v[o + 2u64]),
+        t: v3(v[o + 3u64], v[o + 4u64], v[o + 5u64]),
+        r: v3(v[o + 6u64], v[o + 7u64], v[o + 8u64]),
+        u: v3(v[o + 9u64], v[o + 10u64], v[o + 11u64]),
+    }
+}
+
+priv fn frame_from_pt_tan(p: V3, tan: V3) -> Frame {
+    let t = vnorm(tan)
+    let r = vnorm(vcross(t, v3(0.0f32, 1.0f32, 0.0f32)))
+    let u = vnorm(vcross(r, t))
+    Frame { p: p, t: t, r: r, u: u }
+}
+
+// Sweeps a tube along a precomputed frame list, offset laterally along the
+// path's right axis and vertically along its up axis.
+priv fn add_frame_tube(
+    mut b: Builder,
+    frames: Vec<f32>,
+    n: u64,
+    lateral: f32,
+    height: f32,
+    radius: f32,
+    sides: u64,
+    m: Mat,
+    emis: f32,
+    flow_base: f32,
+    flow_span: f32,
+) {
+    if n < 2u64 {
+        return
+    }
+    for i in 0..(n - 1u64) {
+        let fa = frame_get(frames, i)
+        let fb = frame_get(frames, i + 1u64)
+        let ca = vadd(vadd(fa.p, vscale(fa.r, lateral)), vscale(fa.u, height))
+        let cb = vadd(vadd(fb.p, vscale(fb.r, lateral)), vscale(fb.u, height))
+        let f0 = if flow_span > 0.0f32 {
+            flow_base + (i.to_f32() / (n - 1u64).to_f32()) * flow_span
+        } else {
+            FLOW_NONE
+        }
+        let f1 = if flow_span > 0.0f32 {
+            flow_base + ((i + 1u64).to_f32() / (n - 1u64).to_f32()) * flow_span
+        } else {
+            FLOW_NONE
+        }
+        for j in 0..sides {
+            let a0 = (j.to_f32() / sides.to_f32()) * TAU
+            let a1 = ((j + 1u64).to_f32() / sides.to_f32()) * TAU
+            let n00 = vadd(vscale(fa.r, std.f32.cos(a0)), vscale(fa.u, std.f32.sin(a0)))
+            let n01 = vadd(vscale(fa.r, std.f32.cos(a1)), vscale(fa.u, std.f32.sin(a1)))
+            let n10 = vadd(vscale(fb.r, std.f32.cos(a0)), vscale(fb.u, std.f32.sin(a0)))
+            let n11 = vadd(vscale(fb.r, std.f32.cos(a1)), vscale(fb.u, std.f32.sin(a1)))
+            let pA0 = vadd(ca, vscale(n00, radius))
+            let pA1 = vadd(ca, vscale(n01, radius))
+            let pB1 = vadd(cb, vscale(n11, radius))
+            let pB0 = vadd(cb, vscale(n10, radius))
+            emit_quad_smooth(mut b, pA0, pA1, pB1, pB0, n00, n01, n11, n10, m, emis, f0, f1, f1, f0)
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Rounded rectangle profiles
+// ----------------------------------------------------------------------------
+
+priv fn prof_push(mut pv: Vec<f32>, s: f32, v: f32, ns: f32, nv: f32) {
+    pv.push(s)
+    pv.push(v)
+    pv.push(ns)
+    pv.push(nv)
+}
+
+// Closed rounded-rectangle profile (s, v, ns, nv) traced counter-clockwise.
+priv fn rrect_profile(hw: f32, hh: f32, cr: f32, arc_segs: u64) -> Vec<f32> {
+    let r = clampf(cr, 0.002f32, minf(hw, hh) * 0.95f32)
+    let isx = hw - r
+    let isz = hh - r
+    let pv = Vec.with_capacity<f32>(128u64)
+    for k in 0..4u64 {
+        let sx = if k == 0u64 || k == 3u64 { 1.0f32 } else { -1.0f32 }
+        let sz = if k == 0u64 || k == 1u64 { 1.0f32 } else { -1.0f32 }
+        let a_start = k.to_f32() * HALF_PI
+        let j0 = if k == 0u64 { 0u64 } else { 1u64 }
+        for j in j0..=arc_segs {
+            let a = a_start + (j.to_f32() / arc_segs.to_f32()) * HALF_PI
+            let c = std.f32.cos(a)
+            let s = std.f32.sin(a)
+            prof_push(mut pv, sx * isx + r * c, sz * isz + r * s, c, s)
+        }
+        if k == 0u64 {
+            prof_push(mut pv, -isx, hh, 0.0f32, 1.0f32)
+        } else if k == 1u64 {
+            prof_push(mut pv, -hw, -isz, -1.0f32, 0.0f32)
+        } else if k == 2u64 {
+            prof_push(mut pv, isx, -hh, 0.0f32, -1.0f32)
+        }
+    }
+    pv
+}
+
+// Deck body profile: starts at the top right inner edge, wraps the right side,
+// underside and left side and ends at the top left inner edge (open strip).
+priv fn deck_profile(hw: f32, top: f32, bottom: f32, bevel: f32, arc_segs: u64) -> Vec<f32> {
+    let r = clampf(bevel, 0.002f32, minf(hw * 0.45f32, (top - bottom) * 0.45f32))
+    let isx = hw - r
+    let pv = Vec.with_capacity<f32>(128u64)
+    // Top-right arc: from top (pointing +v) to right (pointing +s).
+    for j in 0..=arc_segs {
+        let a = (j.to_f32() / arc_segs.to_f32()) * HALF_PI
+        let c = std.f32.cos(a)
+        let s = std.f32.sin(a)
+        prof_push(mut pv, isx + r * c, top - r + r * s, c, s)
+    }
+    // Right side to bottom-right arc start.
+    prof_push(mut pv, hw, bottom + r, 1.0f32, 0.0f32)
+    // Bottom-right arc: from right to bottom.
+    for j in 1..=arc_segs {
+        let a = -(j.to_f32() / arc_segs.to_f32()) * HALF_PI
+        let c = std.f32.cos(a)
+        let s = std.f32.sin(a)
+        prof_push(mut pv, isx + r * c, bottom + r + r * s, c, s)
+    }
+    // Bottom face to the left inner edge.
+    prof_push(mut pv, -isx, bottom, 0.0f32, -1.0f32)
+    // Bottom-left arc: from bottom to left.
+    for j in 1..=arc_segs {
+        let a = -HALF_PI - (j.to_f32() / arc_segs.to_f32()) * HALF_PI
+        let c = std.f32.cos(a)
+        let s = std.f32.sin(a)
+        prof_push(mut pv, -isx + r * c, bottom + r + r * s, c, s)
+    }
+    // Left side up to top-left arc start.
+    prof_push(mut pv, -hw, top - r, -1.0f32, 0.0f32)
+    // Top-left arc: from left to top.
+    for j in 1..=arc_segs {
+        let a = PI - (j.to_f32() / arc_segs.to_f32()) * HALF_PI
+        let c = std.f32.cos(a)
+        let s = std.f32.sin(a)
+        prof_push(mut pv, -isx + r * c, top - r + r * s, c, s)
+    }
+    pv
+}
+
+// Closed rounded-rectangle path in the XZ plane: records (x, z, nx, nz).
+priv fn roundrect_path(
+    cx: f32,
+    cz: f32,
+    hx: f32,
+    hz: f32,
+    cr: f32,
+    corner_segs: u64,
+    straight_segs: u64,
+) -> Vec<f32> {
+    let r = clampf(cr, 0.001f32, minf(hx, hz) * 0.9f32)
+    let isx = hx - r
+    let isz = hz - r
+    let pv = Vec.with_capacity<f32>(128u64)
+    // Corner (+X, +Z).
+    for j in 0..=corner_segs {
+        let a = (j.to_f32() / corner_segs.to_f32()) * HALF_PI
+        let c = std.f32.cos(a)
+        let s = std.f32.sin(a)
+        path_push(mut pv, cx + isx + r * c, cz + isz + r * s, c, s)
+    }
+    // +Z face straight.
+    for k in 1..straight_segs {
+        let f = k.to_f32() / straight_segs.to_f32()
+        path_push(mut pv, cx + isx - 2.0f32 * isx * f, cz + hz, 0.0f32, 1.0f32)
+    }
+    // Corner (-X, +Z).
+    for j in 0..=corner_segs {
+        let a = HALF_PI + (j.to_f32() / corner_segs.to_f32()) * HALF_PI
+        let c = std.f32.cos(a)
+        let s = std.f32.sin(a)
+        path_push(mut pv, cx - isx + r * c, cz + isz + r * s, c, s)
+    }
+    // -X face straight.
+    for k in 1..straight_segs {
+        let f = k.to_f32() / straight_segs.to_f32()
+        path_push(mut pv, cx - hx, cz + isz - 2.0f32 * isz * f, -1.0f32, 0.0f32)
+    }
+    // Corner (-X, -Z).
+    for j in 0..=corner_segs {
+        let a = PI + (j.to_f32() / corner_segs.to_f32()) * HALF_PI
+        let c = std.f32.cos(a)
+        let s = std.f32.sin(a)
+        path_push(mut pv, cx - isx + r * c, cz - isz + r * s, c, s)
+    }
+    // -Z face straight.
+    for k in 1..straight_segs {
+        let f = k.to_f32() / straight_segs.to_f32()
+        path_push(mut pv, cx - isx + 2.0f32 * isx * f, cz - hz, 0.0f32, -1.0f32)
+    }
+    // Corner (+X, -Z).
+    for j in 0..=corner_segs {
+        let a = 3.0f32 * HALF_PI + (j.to_f32() / corner_segs.to_f32()) * HALF_PI
+        let c = std.f32.cos(a)
+        let s = std.f32.sin(a)
+        path_push(mut pv, cx + isx + r * c, cz - isz + r * s, c, s)
+    }
+    // +X face straight.
+    for k in 1..straight_segs {
+        let f = k.to_f32() / straight_segs.to_f32()
+        path_push(mut pv, cx + hx, cz - isz + 2.0f32 * isz * f, 1.0f32, 0.0f32)
+    }
+    pv
+}
+
+priv fn path_push(mut pv: Vec<f32>, x: f32, z: f32, nx: f32, nz: f32) {
+    pv.push(x)
+    pv.push(z)
+    pv.push(nx)
+    pv.push(nz)
+}
+
+// Closed tube wrapped around an XZ rounded-rectangle path at height y.
+priv fn add_roundrect_tube(
+    mut b: Builder,
+    path: Vec<f32>,
+    y: f32,
+    rt: f32,
+    sides: u64,
+    m: Mat,
+    emis: f32,
+) {
+    let n = path.len() / 4u64
+    if n < 3u64 {
+        return
+    }
+    let up = v3(0.0f32, 1.0f32, 0.0f32)
+    for i in 0..n {
+        let i2 = (i + 1u64) % n
+        let c0 = v3(path[i * 4u64], y, path[i * 4u64 + 1u64])
+        let c1 = v3(path[i2 * 4u64], y, path[i2 * 4u64 + 1u64])
+        let o0 = v3(path[i * 4u64 + 2u64], 0.0f32, path[i * 4u64 + 3u64])
+        let o1 = v3(path[i2 * 4u64 + 2u64], 0.0f32, path[i2 * 4u64 + 3u64])
+        for j in 0..sides {
+            let a0 = (j.to_f32() / sides.to_f32()) * TAU
+            let a1 = ((j + 1u64).to_f32() / sides.to_f32()) * TAU
+            let n00 = vadd(vscale(o0, std.f32.cos(a0)), vscale(up, std.f32.sin(a0)))
+            let n01 = vadd(vscale(o0, std.f32.cos(a1)), vscale(up, std.f32.sin(a1)))
+            let n10 = vadd(vscale(o1, std.f32.cos(a0)), vscale(up, std.f32.sin(a0)))
+            let n11 = vadd(vscale(o1, std.f32.cos(a1)), vscale(up, std.f32.sin(a1)))
+            let pA = vadd(c0, vscale(n00, rt))
+            let pB = vadd(c1, vscale(n10, rt))
+            let pC = vadd(c1, vscale(n11, rt))
+            let pD = vadd(c0, vscale(n01, rt))
+            emit_quad_smooth(mut b, pA, pB, pC, pD, n00, n10, n11, n01, m, emis, FLOW_NONE, FLOW_NONE, FLOW_NONE, FLOW_NONE)
+        }
+    }
+}
+
+// Flush luminous line inlaid on a deck, following an XZ rounded-rectangle path.
+priv fn add_roundrect_light(
+    mut b: Builder,
+    path: Vec<f32>,
+    y: f32,
+    hw: f32,
+    m: Mat,
+    emis: f32,
+    flow_step: f32,
+) {
+    let n = path.len() / 4u64
+    if n < 3u64 {
+        return
+    }
+    let up = v3(0.0f32, 1.0f32, 0.0f32)
+    for i in 0..n {
+        let i2 = (i + 1u64) % n
+        let c0 = v3(path[i * 4u64], y, path[i * 4u64 + 1u64])
+        let c1 = v3(path[i2 * 4u64], y, path[i2 * 4u64 + 1u64])
+        let o0 = v3(path[i * 4u64 + 2u64], 0.0f32, path[i * 4u64 + 3u64])
+        let o1 = v3(path[i2 * 4u64 + 2u64], 0.0f32, path[i2 * 4u64 + 3u64])
+        let a0 = vsub(c0, vscale(o0, hw))
+        let a1 = vadd(c0, vscale(o0, hw))
+        let b0 = vsub(c1, vscale(o1, hw))
+        let b1 = vadd(c1, vscale(o1, hw))
+        let f0 = i.to_f32() * flow_step
+        let f1 = (i + 1u64).to_f32() * flow_step
+        emit_quad_flow(mut b, a0, a1, b1, b0, up, m, emis, f0, f0, f1, f1)
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Bezier paths and frames
+// ----------------------------------------------------------------------------
+
+priv fn bezier(p0: V3, p1: V3, p2: V3, p3: V3, t: f32) -> V3 {
+    let u = 1.0f32 - t
+    let a = u * u * u
+    let b = 3.0f32 * u * u * t
+    let c = 3.0f32 * u * t * t
+    let d = t * t * t
+    V3 {
+        x: a * p0.x + b * p1.x + c * p2.x + d * p3.x,
+        y: a * p0.y + b * p1.y + c * p2.y + d * p3.y,
+        z: a * p0.z + b * p1.z + c * p2.z + d * p3.z,
+    }
+}
+
+priv fn bezier_tangent(p0: V3, p1: V3, p2: V3, p3: V3, t: f32) -> V3 {
+    let u = 1.0f32 - t
+    let a = 3.0f32 * u * u
+    let b = 6.0f32 * u * t
+    let c = 3.0f32 * t * t
+    V3 {
+        x: a * (p1.x - p0.x) + b * (p2.x - p1.x) + c * (p3.x - p2.x),
+        y: a * (p1.y - p0.y) + b * (p2.y - p1.y) + c * (p3.y - p2.y),
+        z: a * (p1.z - p0.z) + b * (p2.z - p1.z) + c * (p3.z - p2.z),
+    }
+}
+
+priv fn bezier_frame(p0: V3, p1: V3, p2: V3, p3: V3, t: f32) -> Frame {
+    frame_from_pt_tan(bezier(p0, p1, p2, p3, t), bezier_tangent(p0, p1, p2, p3, t))
+}
+
+priv fn bezier_frames(p0: V3, p1: V3, p2: V3, p3: V3, segs: u64) -> Vec<f32> {
+    let v = Vec.with_capacity<f32>((segs + 1u64) * 12u64)
+    for i in 0..=segs {
+        let t = i.to_f32() / segs.to_f32()
+        frame_push(mut v, bezier_frame(p0, p1, p2, p3, t))
+    }
+    v
+}
+
+// Sweeps an open (or closed) profile along a Bezier frame list.
+priv fn sweep_bezier_profile(
+    mut b: Builder,
+    p0: V3,
+    p1: V3,
+    p2: V3,
+    p3: V3,
+    segs: u64,
+    prof: Vec<f32>,
+    closed: bool,
+    m: Mat,
+    emis: f32,
+) {
+    let np = prof.len() / 4u64
+    if np < 2u64 {
+        return
+    }
+    let cnt = if closed { np } else { np - 1u64 }
+    for i in 0..segs {
+        let fa = bezier_frame(p0, p1, p2, p3, i.to_f32() / segs.to_f32())
+        let fb = bezier_frame(p0, p1, p2, p3, (i + 1u64).to_f32() / segs.to_f32())
+        for j in 0..cnt {
+            let jn = if closed { (j + 1u64) % np } else { j + 1u64 }
+            let s0 = prof[j * 4u64]
+            let v0 = prof[j * 4u64 + 1u64]
+            let ns0 = prof[j * 4u64 + 2u64]
+            let nv0 = prof[j * 4u64 + 3u64]
+            let s1 = prof[jn * 4u64]
+            let v1 = prof[jn * 4u64 + 1u64]
+            let ns1 = prof[jn * 4u64 + 2u64]
+            let nv1 = prof[jn * 4u64 + 3u64]
+            let pA = vadd(vadd(fa.p, vscale(fa.r, s0)), vscale(fa.u, v0))
+            let pB = vadd(vadd(fb.p, vscale(fb.r, s0)), vscale(fb.u, v0))
+            let pC = vadd(vadd(fb.p, vscale(fb.r, s1)), vscale(fb.u, v1))
+            let pD = vadd(vadd(fa.p, vscale(fa.r, s1)), vscale(fa.u, v1))
+            let nA = vadd(vscale(fa.r, ns0), vscale(fa.u, nv0))
+            let nB = vadd(vscale(fb.r, ns0), vscale(fb.u, nv0))
+            let nC = vadd(vscale(fb.r, ns1), vscale(fb.u, nv1))
+            let nD = vadd(vscale(fa.r, ns1), vscale(fa.u, nv1))
+            emit_quad_smooth(mut b, pA, pB, pC, pD, nA, nB, nC, nD, m, emis, FLOW_NONE, FLOW_NONE, FLOW_NONE, FLOW_NONE)
+        }
+    }
+}
+
+// Flush luminous line on a swept deck surface.
+priv fn add_bezier_lightline(
+    mut b: Builder,
+    p0: V3,
+    p1: V3,
+    p2: V3,
+    p3: V3,
+    segs: u64,
+    lateral: f32,
+    halfw: f32,
+    height: f32,
+    m: Mat,
+    emis: f32,
+    flow_base: f32,
+    flow_span: f32,
+) {
+    for i in 0..segs {
+        let fa = bezier_frame(p0, p1, p2, p3, i.to_f32() / segs.to_f32())
+        let fb = bezier_frame(p0, p1, p2, p3, (i + 1u64).to_f32() / segs.to_f32())
+        let f0 = flow_base + (i.to_f32() / segs.to_f32()) * flow_span
+        let f1 = flow_base + ((i + 1u64).to_f32() / segs.to_f32()) * flow_span
+        let a0 = vadd(vadd(fa.p, vscale(fa.r, lateral - halfw)), vscale(fa.u, height))
+        let a1 = vadd(vadd(fa.p, vscale(fa.r, lateral + halfw)), vscale(fa.u, height))
+        let b0 = vadd(vadd(fb.p, vscale(fb.r, lateral - halfw)), vscale(fb.u, height))
+        let b1 = vadd(vadd(fb.p, vscale(fb.r, lateral + halfw)), vscale(fb.u, height))
+        emit_quad_flow(mut b, a0, a1, b1, b0, fa.u, m, emis, f0, f0, f1, f1)
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Bridges — swept deck with rounded edges, continuous rails and inlaid light.
+// ----------------------------------------------------------------------------
+
+priv fn add_bridge(
+    mut b: Builder,
+    p0: V3,
+    p1: V3,
+    p2: V3,
+    p3: V3,
+    width: f32,
+    segs: u64,
+    flow_base: f32,
+) {
+    let hw = width * 0.5f32
+    let top = 0.075f32
+    let bottom = -0.165f32
+    let bevel = 0.06f32
+
+    // Structural body with rounded sides and underside.
+    sweep_bezier_profile(mut b, p0, p1, p2, p3, segs, deck_profile(hw, top, bottom, bevel, 2u64), false, mat_black_metal(), 0.0f32)
+    // Smoked-glass top plate sitting inside the bevelled rim.
+    let inset = hw - bevel + 0.006f32
+    let tp = Vec.with_capacity<f32>(8u64)
+    prof_push(mut tp, inset, top + 0.004f32, 0.0f32, 1.0f32)
+    prof_push(mut tp, -inset, top + 0.004f32, 0.0f32, 1.0f32)
+    sweep_bezier_profile(mut b, p0, p1, p2, p3, segs, tp, false, mat_black_glass(), 0.0f32)
+    // Brushed-gold edge belts along both sides of the deck rim.
+    let belt = Vec.with_capacity<f32>(8u64)
+    prof_push(mut belt, hw + 0.012f32, top - 0.040f32, 1.0f32, 0.0f32)
+    prof_push(mut belt, hw + 0.012f32, top - 0.086f32, 1.0f32, 0.0f32)
+    sweep_bezier_profile(mut b, p0, p1, p2, p3, segs, belt, false, mat_brushed_gold(), 0.0f32)
+    let belt_l = Vec.with_capacity<f32>(8u64)
+    prof_push(mut belt_l, -hw - 0.012f32, top - 0.040f32, -1.0f32, 0.0f32)
+    prof_push(mut belt_l, -hw - 0.012f32, top - 0.086f32, -1.0f32, 0.0f32)
+    sweep_bezier_profile(mut b, p0, p1, p2, p3, segs, belt_l, false, mat_brushed_gold(), 0.0f32)
+
+    // Inlaid gold light lines on the glass deck.
+    add_bezier_lightline(mut b, p0, p1, p2, p3, segs, hw - 0.26f32, 0.026f32, top + 0.012f32, mat_flow(), 1.1f32, flow_base, 38.0f32)
+    add_bezier_lightline(mut b, p0, p1, p2, p3, segs, -(hw - 0.26f32), 0.026f32, top + 0.012f32, mat_flow(), 1.1f32, flow_base, 38.0f32)
+
+    // Continuous rails — smooth tubes following the spline.
+    let frames = bezier_frames(p0, p1, p2, p3, segs)
+    let rail_off = hw - 0.085f32
+    let rail_h = 0.46f32
+    add_frame_tube(mut b, frames, segs + 1u64, rail_off, rail_h, 0.034f32, 7u64, mat_brushed_gold(), 0.0f32, 0.0f32, 0.0f32)
+    add_frame_tube(mut b, frames, segs + 1u64, -rail_off, rail_h, 0.034f32, 7u64, mat_brushed_gold(), 0.0f32, 0.0f32, 0.0f32)
+    // Slim mid rails for rhythm and reflection.
+    add_frame_tube(mut b, frames, segs + 1u64, rail_off, 0.24f32, 0.018f32, 6u64, mat_titanium_dark(), 0.0f32, 0.0f32, 0.0f32)
+    add_frame_tube(mut b, frames, segs + 1u64, -rail_off, 0.24f32, 0.018f32, 6u64, mat_titanium_dark(), 0.0f32, 0.0f32, 0.0f32)
+
+    // Sparse slender posts.
+    let post_step = 6u64
+    for i in 1..segs {
+        if i % post_step == 0u64 {
+            let fa = bezier_frame(p0, p1, p2, p3, i.to_f32() / segs.to_f32())
+            for side in 0..2u64 {
+                let lat = if side == 0u64 { rail_off } else { -rail_off }
+                let base = vadd(vadd(fa.p, vscale(fa.r, lat)), vadd(vscale(fa.u, 0.045f32), vscale(fa.r, if side == 0u64 { 0.055f32 } else { -0.055f32 })))
+                let top_p = vadd(vadd(fa.p, vscale(fa.r, lat)), vscale(fa.u, rail_h))
+                add_tube(mut b, base, top_p, 0.020f32, 6u64, mat_titanium(), 0.0f32)
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Staircases — floating glass treads, continuous stringers and handrails.
+// ----------------------------------------------------------------------------
+
+priv fn stair_pos(which: u32, t: f32) -> V3 {
+    if which == 0u32 {
+        let x = 8.6f32 + (-1.2f32 - 8.6f32) * t + std.f32.sin(t * PI * 1.35f32) * 3.15f32
+        let y = -0.886f32 + 3.68f32 * t + std.f32.sin(t * PI) * 0.26f32
+        let z = 20.2f32 + (6.8f32 - 20.2f32) * t + (1.0f32 - std.f32.cos(t * PI)) * 1.5f32
+        v3(x, y, z)
+    } else {
+        let x = -8.5f32 + std.f32.sin(t * PI * 2.0f32) * 3.6f32
+        let y = 0.734f32 + 5.79f32 * t + std.f32.sin(t * PI * 2.0f32) * 0.25f32
+        let z = 26.0f32 + (-4.0f32 - 26.0f32) * t
+        v3(x, y, z)
+    }
+}
+
+priv fn stair_frame(which: u32, t: f32) -> Frame {
+    let p = stair_pos(which, t)
+    let dt = 0.004f32
+    let a = stair_pos(which, clampf(t - dt, 0.0f32, 1.0f32))
+    let b = stair_pos(which, clampf(t + dt, 0.0f32, 1.0f32))
+    frame_from_pt_tan(p, vsub(b, a))
+}
+
+priv fn add_staircase(mut b: Builder, which: u32, steps: u64, width: f32, flow_base: f32) {
+    let glass = mat_black_glass()
+    let deep = mat_black_metal_deep()
+    let gold = mat_brushed_gold()
+    let flow_mat = mat_flow()
+    let up = v3(0.0f32, 1.0f32, 0.0f32)
+    let hw = width * 0.5f32
+    let nf = steps - 1u64
+
+    for i in 0..steps {
+        let t = i.to_f32() / nf.to_f32()
+        let fa = stair_frame(which, t)
+        let f = flow_base + t * 30.0f32
+        // Smoked-glass tread with rounded nosing edges.
+        add_rbox_axes(mut b, vadd(fa.p, v3(0.0f32, -0.05f32, 0.0f32)), fa.r, up, fa.t, hw, 0.060f32, 0.46f32, 0.040f32, 2u64, glass, 0.0f32, FLOW_NONE)
+        // Recessed graphite carrier under the tread.
+        add_rbox_axes(mut b, vadd(fa.p, v3(0.0f32, -0.165f32, 0.0f32)), fa.r, up, fa.t, hw * 0.70f32, 0.050f32, 0.34f32, 0.040f32, 1u64, deep, 0.0f32, FLOW_NONE)
+        // Low-profile luminous nosing strip at the leading edge.
+        let nose = vadd(fa.p, vscale(fa.t, -0.352f32))
+        add_rbox_axes(mut b, vadd(nose, v3(0.0f32, 0.014f32, 0.0f32)), fa.r, up, fa.t, hw * 0.56f32, 0.010f32, 0.020f32, 0.009f32, 1u64, flow_mat, 0.50f32, f)
+        // Subtle gold inlay segment at the centre of each tread tail.
+        let tail = vadd(fa.p, vscale(fa.t, 0.30f32))
+        add_rbox_axes(mut b, vadd(tail, v3(0.0f32, 0.014f32, 0.0f32)), fa.r, up, fa.t, hw * 0.34f32, 0.007f32, 0.016f32, 0.006f32, 1u64, gold, 0.0f32, FLOW_NONE)
+    }
+
+    // Continuous frames along the spline for stringers, rails and posts.
+    let segs = steps * 2u64
+    let frames = Vec.with_capacity<f32>((segs + 1u64) * 12u64)
+    for i in 0..=segs {
+        frame_push(mut frames, stair_frame(which, i.to_f32() / segs.to_f32()))
+    }
+    let n = segs + 1u64
+    // Twin structural stringers beneath the treads.
+    add_frame_tube(mut b, frames, n, hw + 0.02f32, -0.185f32, 0.050f32, 7u64, gold, 0.0f32, 0.0f32, 0.0f32)
+    add_frame_tube(mut b, frames, n, -hw - 0.02f32, -0.185f32, 0.050f32, 7u64, gold, 0.0f32, 0.0f32, 0.0f32)
+    // Continuous luminous thread nestled between treads and stringers.
+    add_frame_tube(mut b, frames, n, hw + 0.02f32, -0.105f32, 0.016f32, 6u64, flow_mat, 0.95f32, flow_base, 30.0f32)
+    add_frame_tube(mut b, frames, n, -hw - 0.02f32, -0.105f32, 0.016f32, 6u64, flow_mat, 0.95f32, flow_base, 30.0f32)
+    // Outer handrails.
+    let rail_off = hw + 0.075f32
+    add_frame_tube(mut b, frames, n, rail_off, 0.62f32, 0.026f32, 7u64, gold, 0.0f32, 0.0f32, 0.0f32)
+    add_frame_tube(mut b, frames, n, -rail_off, 0.62f32, 0.026f32, 7u64, gold, 0.0f32, 0.0f32, 0.0f32)
+    // Handrail posts every fourth step.
+    for i in 0..=nf {
+        if i % 4u64 == 0u64 || i == nf {
+            let fa = stair_frame(which, i.to_f32() / nf.to_f32())
+            for side in 0..2u64 {
+                let lat = if side == 0u64 { rail_off } else { -rail_off }
+                let base = vadd(vadd(fa.p, vscale(fa.r, lat)), vscale(fa.r, if side == 0u64 { 0.030f32 } else { -0.030f32 }))
+                let top_p = vadd(vadd(fa.p, vscale(fa.r, lat)), v3(0.0f32, 0.62f32, 0.0f32))
+                add_tube(mut b, vadd(base, v3(0.0f32, -0.06f32, 0.0f32)), top_p, 0.020f32, 6u64, gold, 0.0f32)
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Rounded-rectangle ring bands (swept around a circular axis)
+// ----------------------------------------------------------------------------
+
+priv fn add_ring_band_arc(
+    mut b: Builder,
+    center: V3,
+    ux: V3,
+    uy: V3,
+    uz: V3,
+    radius: f32,
+    hw: f32,
+    hh: f32,
+    cr: f32,
+    arc_segs: u64,
+    a0: f32,
+    a1: f32,
+    segs: u64,
+    m: Mat,
+    emis: f32,
+    flow_scale: f32,
+) {
+    let pv = rrect_profile(hw, hh, cr, arc_segs)
+    let np = pv.len() / 4u64
+    if np < 4u64 {
+        return
+    }
+    for i in 0..segs {
+        let ang0 = a0 + (a1 - a0) * (i.to_f32() / segs.to_f32())
+        let ang1 = a0 + (a1 - a0) * ((i + 1u64).to_f32() / segs.to_f32())
+        let c0 = std.f32.cos(ang0)
+        let s0 = std.f32.sin(ang0)
+        let c1 = std.f32.cos(ang1)
+        let s1 = std.f32.sin(ang1)
+        let d0 = vadd(vscale(ux, c0), vscale(uy, s0))
+        let d1 = vadd(vscale(ux, c1), vscale(uy, s1))
+        let f0 = if flow_scale > 0.0f32 { ang0 * radius * flow_scale } else { FLOW_NONE }
+        let f1 = if flow_scale > 0.0f32 { ang1 * radius * flow_scale } else { FLOW_NONE }
+        for j in 0..np {
+            let jn = (j + 1u64) % np
+            let s_a = pv[j * 4u64]
+            let v_a = pv[j * 4u64 + 1u64]
+            let ns_a = pv[j * 4u64 + 2u64]
+            let nv_a = pv[j * 4u64 + 3u64]
+            let s_b = pv[jn * 4u64]
+            let v_b = pv[jn * 4u64 + 1u64]
+            let ns_b = pv[jn * 4u64 + 2u64]
+            let nv_b = pv[jn * 4u64 + 3u64]
+            let pA = vadd(vadd(center, vscale(d0, radius + s_a)), vscale(uz, v_a))
+            let pB = vadd(vadd(center, vscale(d1, radius + s_a)), vscale(uz, v_a))
+            let pC = vadd(vadd(center, vscale(d1, radius + s_b)), vscale(uz, v_b))
+            let pD = vadd(vadd(center, vscale(d0, radius + s_b)), vscale(uz, v_b))
+            let nA = vadd(vscale(d0, ns_a), vscale(uz, nv_a))
+            let nB = vadd(vscale(d1, ns_a), vscale(uz, nv_a))
+            let nC = vadd(vscale(d1, ns_b), vscale(uz, nv_b))
+            let nD = vadd(vscale(d0, ns_b), vscale(uz, nv_b))
+            emit_quad_smooth(mut b, pA, pB, pC, pD, nA, nB, nC, nD, m, emis, f0, f1, f1, f0)
+        }
+    }
+}
+
+priv fn add_torus(
+    mut b: Builder,
+    center: V3,
+    ux: V3,
+    uy: V3,
+    uz: V3,
+    major_r: f32,
+    tube_r: f32,
+    a0: f32,
+    a1: f32,
+    segs: u64,
+    sides: u64,
+    m: Mat,
+    emis: f32,
+    flow_scale: f32,
+) {
+    for i in 0..segs {
+        let ang0 = a0 + (a1 - a0) * (i.to_f32() / segs.to_f32())
+        let ang1 = a0 + (a1 - a0) * ((i + 1u64).to_f32() / segs.to_f32())
+        let c0 = std.f32.cos(ang0)
+        let s0 = std.f32.sin(ang0)
+        let c1 = std.f32.cos(ang1)
+        let s1 = std.f32.sin(ang1)
+        let dir0 = vadd(vscale(ux, c0), vscale(uy, s0))
+        let dir1 = vadd(vscale(ux, c1), vscale(uy, s1))
+        let f0 = if flow_scale > 0.0f32 { ang0 * major_r * flow_scale } else { FLOW_NONE }
+        let f1 = if flow_scale > 0.0f32 { ang1 * major_r * flow_scale } else { FLOW_NONE }
+        for j in 0..sides {
+            let p0t = j.to_f32() / sides.to_f32()
+            let p1t = (j + 1u64).to_f32() / sides.to_f32()
+            let ph0 = p0t * TAU
+            let ph1 = p1t * TAU
+            let cp0 = std.f32.cos(ph0)
+            let sp0 = std.f32.sin(ph0)
+            let cp1 = std.f32.cos(ph1)
+            let sp1 = std.f32.sin(ph1)
+            let pa = vadd(center, vadd(vscale(dir0, major_r + tube_r * cp0), vscale(uz, tube_r * sp0)))
+            let pb = vadd(center, vadd(vscale(dir1, major_r + tube_r * cp0), vscale(uz, tube_r * sp0)))
+            let pc = vadd(center, vadd(vscale(dir1, major_r + tube_r * cp1), vscale(uz, tube_r * sp1)))
+            let pd = vadd(center, vadd(vscale(dir0, major_r + tube_r * cp1), vscale(uz, tube_r * sp1)))
+            let na = vnorm(vadd(vscale(dir0, cp0), vscale(uz, sp0)))
+            let nb = vnorm(vadd(vscale(dir1, cp0), vscale(uz, sp0)))
+            let nc = vnorm(vadd(vscale(dir1, cp1), vscale(uz, sp1)))
+            let nd = vnorm(vadd(vscale(dir0, cp1), vscale(uz, sp1)))
+            emit_quad_smooth(mut b, pa, pb, pc, pd, na, nb, nc, nd, m, emis, f0, f1, f1, f0)
+        }
+    }
+}
+
+// Portal: closed rounded-rectangle tube loop standing in the (ux, uy) plane.
+priv fn add_portal(
+    mut b: Builder,
+    c: V3,
+    ux: V3,
+    uy: V3,
+    w: f32,
+    h: f32,
+    cr: f32,
+    tube_r: f32,
+    sides: u64,
+    m: Mat,
+    emis: f32,
+) {
+    let prof = rrect_profile(w, h, cr, 2u64)
+    let np = prof.len() / 4u64
+    let waxis = vnorm(vcross(ux, uy))
+    for j in 0..np {
+        let jn = (j + 1u64) % np
+        let s0 = prof[j * 4u64]
+        let v0 = prof[j * 4u64 + 1u64]
+        let ns0 = prof[j * 4u64 + 2u64]
+        let nv0 = prof[j * 4u64 + 3u64]
+        let s1 = prof[jn * 4u64]
+        let v1 = prof[jn * 4u64 + 1u64]
+        let ns1 = prof[jn * 4u64 + 2u64]
+        let nv1 = prof[jn * 4u64 + 3u64]
+        let c0 = vadd(c, vadd(vscale(ux, s0), vscale(uy, v0)))
+        let c1 = vadd(c, vadd(vscale(ux, s1), vscale(uy, v1)))
+        let o0 = vadd(vscale(ux, ns0), vscale(uy, nv0))
+        let o1 = vadd(vscale(ux, ns1), vscale(uy, nv1))
+        for k in 0..sides {
+            let a0 = (k.to_f32() / sides.to_f32()) * TAU
+            let a1 = ((k + 1u64).to_f32() / sides.to_f32()) * TAU
+            let n00 = vadd(vscale(o0, std.f32.cos(a0)), vscale(waxis, std.f32.sin(a0)))
+            let n01 = vadd(vscale(o0, std.f32.cos(a1)), vscale(waxis, std.f32.sin(a1)))
+            let n10 = vadd(vscale(o1, std.f32.cos(a0)), vscale(waxis, std.f32.sin(a0)))
+            let n11 = vadd(vscale(o1, std.f32.cos(a1)), vscale(waxis, std.f32.sin(a1)))
+            let pA = vadd(c0, vscale(n00, tube_r))
+            let pB = vadd(c1, vscale(n10, tube_r))
+            let pC = vadd(c1, vscale(n11, tube_r))
+            let pD = vadd(c0, vscale(n01, tube_r))
+            emit_quad_smooth(mut b, pA, pB, pC, pD, n00, n10, n11, n01, m, emis, FLOW_NONE, FLOW_NONE, FLOW_NONE, FLOW_NONE)
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Octahedron, monoliths, canopies
+// ----------------------------------------------------------------------------
+
+priv fn add_octahedron(
+    mut b: Builder,
+    c: V3,
+    size: f32,
+    m: Mat,
+    emis: f32,
+    edges: bool,
+    cable: f32,
+) {
+    let top = vadd(c, v3(0.0f32, size * 1.35f32, 0.0f32))
+    let bot = vadd(c, v3(0.0f32, -size * 1.35f32, 0.0f32))
+    let r0 = vadd(c, v3(size, 0.0f32, 0.0f32))
+    let r1 = vadd(c, v3(0.0f32, 0.0f32, size))
+    let r2 = vadd(c, v3(-size, 0.0f32, 0.0f32))
+    let r3 = vadd(c, v3(0.0f32, 0.0f32, -size))
+    emit_tri(mut b, top, r0, r1, m, emis, FLOW_NONE)
+    emit_tri(mut b, top, r1, r2, m, emis, FLOW_NONE)
+    emit_tri(mut b, top, r2, r3, m, emis, FLOW_NONE)
+    emit_tri(mut b, top, r3, r0, m, emis, FLOW_NONE)
+    emit_tri(mut b, bot, r1, r0, m, emis, FLOW_NONE)
+    emit_tri(mut b, bot, r2, r1, m, emis, FLOW_NONE)
+    emit_tri(mut b, bot, r3, r2, m, emis, FLOW_NONE)
+    emit_tri(mut b, bot, r0, r3, m, emis, FLOW_NONE)
+    if edges {
+        let gold = mat_brushed_gold()
+        let er = size * 0.034f32
+        add_tube(mut b, top, r0, er, 6u64, gold, 0.0f32)
+        add_tube(mut b, top, r1, er, 6u64, gold, 0.0f32)
+        add_tube(mut b, top, r2, er, 6u64, gold, 0.0f32)
+        add_tube(mut b, top, r3, er, 6u64, gold, 0.0f32)
+        add_tube(mut b, bot, r0, er, 6u64, gold, 0.0f32)
+        add_tube(mut b, bot, r1, er, 6u64, gold, 0.0f32)
+        add_tube(mut b, bot, r2, er, 6u64, gold, 0.0f32)
+        add_tube(mut b, bot, r3, er, 6u64, gold, 0.0f32)
+        add_tube(mut b, r0, r1, er * 0.88f32, 6u64, gold, 0.0f32)
+        add_tube(mut b, r1, r2, er * 0.88f32, 6u64, gold, 0.0f32)
+        add_tube(mut b, r2, r3, er * 0.88f32, 6u64, gold, 0.0f32)
+        add_tube(mut b, r3, r0, er * 0.88f32, 6u64, gold, 0.0f32)
+    }
+    if cable > 0.0f32 {
+        add_tube(mut b, top, vadd(top, v3(0.0f32, cable, 0.0f32)), size * 0.022f32, 5u64, mat_titanium_dark(), 0.0f32)
+    }
+}
+
+priv fn add_monolith(
+    mut b: Builder,
+    x: f32,
+    y: f32,
+    z: f32,
+    hx: f32,
+    hy: f32,
+    hz: f32,
+    yaw: f32,
+    roll: f32,
+) {
+    let c = v3(x, y, z)
+    add_rbox_rot(mut b, c, yaw, roll, hx, hy, hz, 0.16f32, 2u64, mat_monolith(), 0.0f32)
+    let cy = std.f32.cos(yaw)
+    let sy = std.f32.sin(yaw)
+    let fx = v3(sy, 0.0f32, cy)
+    let front = vadd(c, vscale(fx, hz + 0.02f32))
+    // Recessed gold reveal running up the face toward the viewer.
+    add_tube(mut b, vadd(front, v3(0.0f32, -hy * 0.80f32, 0.0f32)), vadd(front, v3(0.0f32, hy * 0.80f32, 0.0f32)), 0.036f32, 7u64, mat_brushed_gold(), 0.25f32)
+    // Fine horizontal bands.
+    add_tube(mut b, vadd(front, v3(-hx * 0.68f32, hy * 0.46f32, 0.0f32)), vadd(front, v3(hx * 0.68f32, hy * 0.46f32, 0.0f32)), 0.024f32, 6u64, mat_brushed_gold(), 0.0f32)
+    add_tube(mut b, vadd(front, v3(-hx * 0.68f32, -hy * 0.52f32, 0.0f32)), vadd(front, v3(hx * 0.68f32, -hy * 0.52f32, 0.0f32)), 0.024f32, 6u64, mat_brushed_gold(), 0.0f32)
+}
+
+priv fn add_canopy(
+    mut b: Builder,
+    c: V3,
+    yaw: f32,
+    roll: f32,
+    hx: f32,
+    hy: f32,
+    hz: f32,
+    cable: f32,
+) {
+    let cy = std.f32.cos(yaw)
+    let sy = std.f32.sin(yaw)
+    let cr = std.f32.cos(roll)
+    let sr = std.f32.sin(roll)
+    let up = v3(0.0f32, 1.0f32, 0.0f32)
+    let ax0 = v3(cy, 0.0f32, -sy)
+    let az0 = v3(sy, 0.0f32, cy)
+    let ax = vnorm(vadd(vscale(ax0, cr), vscale(up, sr)))
+    let ay = vnorm(vsub(vscale(up, cr), vscale(ax0, sr)))
+    add_rbox_axes(mut b, c, ax, ay, az0, hx, hy, hz, 0.22f32, 2u64, mat_black_metal(), 0.0f32, FLOW_NONE)
+    // Underside inlay and gold edge lines.
+    let bottom = vadd(c, vscale(ay, -hy - 0.012f32))
+    add_rbox(mut b, c.x, c.y - hy * 0.9f32, c.z, hx * 0.62f32, 0.022f32, hz * 0.50f32, 0.02f32, 1u64, mat_flow(), 0.10f32)
+    for si in 0..2u64 {
+        let sz = if si == 0u64 { -1.0f32 } else { 1.0f32 }
+        let edge = vadd(bottom, vscale(az0, sz * hz * 0.86f32))
+        add_tube(mut b, vadd(edge, vscale(ax, -hx * 0.82f32)), vadd(edge, vscale(ax, hx * 0.82f32)), 0.026f32, 6u64, mat_brushed_gold(), 0.0f32)
+        if cable > 0.0f32 {
+            let base_a = vadd(edge, vscale(ax, -hx * 0.70f32))
+            let base_b = vadd(edge, vscale(ax, hx * 0.70f32))
+            add_tube(mut b, base_a, vadd(base_a, v3(0.0f32, cable, 0.0f32)), 0.022f32, 5u64, mat_titanium_dark(), 0.0f32)
+            add_tube(mut b, base_b, vadd(base_b, v3(0.0f32, cable, 0.0f32)), 0.022f32, 5u64, mat_titanium_dark(), 0.0f32)
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Ring assembly — the focal dimensional ring
+// ----------------------------------------------------------------------------
+
+priv fn add_ring_assembly(mut b: Builder) {
+    let ring_c = v3(0.0f32, 11.0f32, -31.0f32)
+    let ux = v3(1.0f32, 0.0f32, 0.0f32)
+    let uy = v3(0.0f32, 1.0f32, 0.0f32)
+    let uz = v3(0.0f32, 0.0f32, 1.0f32)
+
+    // Main champagne-gold band: continuous swept rounded-rectangle section.
+    add_ring_band_arc(mut b, ring_c, ux, uy, uz, 11.62f32, 0.48f32, 0.40f32, 0.16f32, 3u64, 0.0f32, TAU, 220u64, mat_gold(), 0.0f32, 0.0f32)
+
+    // Inner brushed-gold liner nested against the main band.
+    add_ring_band_arc(mut b, vadd(ring_c, v3(0.0f32, 0.0f32, 0.05f32)), ux, uy, uz, 11.08f32, 0.125f32, 0.27f32, 0.055f32, 2u64, 0.0f32, TAU, 200u64, mat_brushed_gold(), 0.0f32, 0.0f32)
+
+    // Outer satin-titanium rim.
+    add_ring_band_arc(mut b, ring_c, ux, uy, uz, 12.40f32, 0.13f32, 0.24f32, 0.06f32, 2u64, 0.0f32, TAU, 200u64, mat_titanium(), 0.0f32, 0.0f32)
+
+    // Radial connectors between the gold band and the titanium rim.
+    for i in 0..24u64 {
+        let ang = ((i.to_f32() + 0.5f32) / 24.0f32) * TAU
+        let radial = v3(std.f32.cos(ang), std.f32.sin(ang), 0.0f32)
+        let tangent = v3(-std.f32.sin(ang), std.f32.cos(ang), 0.0f32)
+        let pos = vadd(ring_c, vscale(radial, 12.24f32))
+        add_rbox_axes(mut b, pos, radial, tangent, uz, 0.15f32, 0.045f32, 0.14f32, 0.03f32, 1u64, mat_black_metal(), 0.0f32, FLOW_NONE)
+    }
+
+    // Precision clamp collars in satin titanium, raised slightly over the band.
+    for i in 0..8u64 {
+        let ang = ((i.to_f32() + 0.5f32) / 8.0f32) * TAU
+        let radial = v3(std.f32.cos(ang), std.f32.sin(ang), 0.0f32)
+        let tangent = v3(-std.f32.sin(ang), std.f32.cos(ang), 0.0f32)
+        let pos = vadd(ring_c, vscale(radial, 11.62f32))
+        add_rbox_axes(mut b, pos, tangent, radial, uz, 0.17f32, 0.535f32, 0.445f32, 0.07f32, 2u64, mat_titanium(), 0.0f32, FLOW_NONE)
+    }
+
+    // Inner luminous filament — a fine, controlled champagne line.
+    add_torus(mut b, vadd(ring_c, v3(0.0f32, 0.0f32, 0.16f32)), ux, uy, uz, 10.90f32, 0.055f32, 0.0f32, TAU, 220u64, 8u64, mat_glow_ring(), 1.75f32, 0.30f32)
+
+    // Cradle plinth seating the ring on the dais.
+    add_rbox(mut b, 0.0f32, -0.02f32, -31.0f32, 3.38f32, 0.42f32, 1.36f32, 0.22f32, 2u64, mat_black_metal(), 0.0f32)
+    add_rbox(mut b, 0.0f32, 0.405f32, -31.0f32, 2.95f32, 0.085f32, 1.05f32, 0.07f32, 2u64, mat_brushed_gold(), 0.0f32)
+    for si in 0..2u64 {
+        let sx = if si == 0u64 { -1.0f32 } else { 1.0f32 }
+        add_rbox(mut b, sx * 3.46f32, 0.22f32, -31.0f32, 0.28f32, 0.46f32, 0.60f32, 0.09f32, 2u64, mat_brushed_gold(), 0.0f32)
+    }
+    add_rbox(mut b, 0.0f32, 0.50f32, -29.96f32, 2.45f32, 0.016f32, 0.022f32, 0.015f32, 1u64, mat_flow(), 0.8f32)
+
+    // Broken dimensional arcs, slightly tilted around the main ring.
+    let tilt_y = 0.30f32
+    let cty = std.f32.cos(tilt_y)
+    let sty = std.f32.sin(tilt_y)
+    let tux = v3(cty, 0.0f32, -sty)
+    let tuz = v3(sty, 0.0f32, cty)
+    let tilt_z = 0.22f32
+    let ctz = std.f32.cos(tilt_z)
+    let stz = std.f32.sin(tilt_z)
+    let tux2 = v3(cty * ctz, stz, -sty * ctz)
+    let tuy2 = v3(-cty * stz, ctz, sty * stz)
+    let tuz2 = v3(sty, 0.0f32, cty)
+    let arc_c = vadd(ring_c, v3(0.0f32, 0.0f32, -1.2f32))
+    add_torus(mut b, arc_c, tux2, tuy2, tuz2, 16.2f32, 0.085f32, 0.28f32, 1.88f32, 64u64, 8u64, mat_brushed_gold(), 0.0f32, 0.0f32)
+    add_torus(mut b, arc_c, tux2, tuy2, tuz2, 16.2f32, 0.085f32, 2.52f32, 4.02f32, 48u64, 8u64, mat_brushed_gold(), 0.0f32, 0.0f32)
+    add_torus(mut b, arc_c, tux2, tuy2, tuz2, 16.2f32, 0.085f32, 4.62f32, 5.58f32, 36u64, 8u64, mat_brushed_gold(), 0.0f32, 0.0f32)
+    let arc_c2 = vadd(ring_c, v3(0.0f32, 0.0f32, 2.2f32))
+    add_torus(mut b, arc_c2, tux, uy, tuz, 19.0f32, 0.058f32, 0.62f32, 2.08f32, 48u64, 7u64, mat_glow_ring(), 1.0f32, 0.16f32)
+    add_torus(mut b, arc_c2, tux, uy, tuz, 19.0f32, 0.058f32, 3.42f32, 5.28f32, 48u64, 7u64, mat_glow_ring(), 1.0f32, 0.16f32)
+
+    // Distant monumental halo far behind the main ring.
+    let far_c = v3(0.0f32, 13.5f32, -86.0f32)
+    add_torus(mut b, far_c, ux, uy, uz, 29.0f32, 0.34f32, 0.0f32, TAU, 128u64, 8u64, mat_distant(), 0.0f32, 0.0f32)
+    add_torus(mut b, far_c, ux, uy, uz, 27.8f32, 0.10f32, 0.25f32, 2.92f32, 72u64, 6u64, mat_glow_ring(), 0.8f32, 0.12f32)
+    add_torus(mut b, far_c, ux, uy, uz, 27.8f32, 0.10f32, 3.48f32, 5.72f32, 48u64, 6u64, mat_glow_ring(), 0.8f32, 0.12f32)
+}
+
+// ----------------------------------------------------------------------------
+// Platforms
+// ----------------------------------------------------------------------------
+
+priv fn add_platform(mut b: Builder, cx: f32, cy: f32, cz: f32, hx: f32, hy: f32, hz: f32) {
+    let top_y = cy + hy + 0.084f32
+
+    // Main graphite plinth with softly rounded edges.
+    add_rbox(mut b, cx, cy, cz, hx, hy, hz, 0.24f32, 2u64, mat_black_metal(), 0.0f32)
+    // Smoked black-glass deck.
+    add_rbox(mut b, cx, cy + hy + 0.042f32, cz, hx * 0.955f32, 0.042f32, hz * 0.955f32, 0.034f32, 2u64, mat_black_glass(), 0.0f32)
+
+    // Perimeter belt in brushed champagne gold, wrapped as a continuous tube.
+    let belt_path = roundrect_path(cx, cz, hx - 0.04f32, hz - 0.04f32, 0.30f32, 5u64, 2u64)
+    add_roundrect_tube(mut b, belt_path, cy + hy - 0.11f32, 0.058f32, 7u64, mat_brushed_gold(), 0.0f32)
+    // Slim titanium belt along the lower plinth edge.
+    let low_path = roundrect_path(cx, cz, hx - 0.10f32, hz - 0.10f32, 0.28f32, 4u64, 2u64)
+    add_roundrect_tube(mut b, low_path, cy - hy + 0.13f32, 0.034f32, 6u64, mat_titanium_dark(), 0.0f32)
+
+    // Inlaid luminous line following the deck perimeter.
+    let line_path = roundrect_path(cx, cz, hx * 0.955f32 - 0.34f32, hz * 0.955f32 - 0.34f32, 0.20f32, 3u64, 2u64)
+    add_roundrect_light(mut b, line_path, top_y + 0.004f32, 0.022f32, mat_flow(), 0.75f32, 1.35f32)
+
+    // Soft warm underglow plane: the platform floats on a quiet pool of light.
+    add_rbox(mut b, cx, cy - hy - 0.06f32, cz, hx * 0.72f32, 0.028f32, hz * 0.68f32, 0.026f32, 1u64, mat_flow(), 0.60f32)
+    // Deep structural ribs under the slab.
+    add_rbox(mut b, cx, cy - hy - 0.21f32, cz + hz * 0.55f32, hx * 0.80f32, 0.060f32, 0.09f32, 0.055f32, 1u64, mat_black_metal_deep(), 0.0f32)
+    add_rbox(mut b, cx, cy - hy - 0.21f32, cz - hz * 0.55f32, hx * 0.80f32, 0.060f32, 0.09f32, 0.055f32, 1u64, mat_black_metal_deep(), 0.0f32)
+}
+
+priv fn add_platforms(mut b: Builder) {
+    // Foreground approach.
+    add_platform(mut b, -8.5f32, 0.20f32, 26.0f32, 4.2f32, 0.46f32, 3.0f32)
+    add_platform(mut b, 8.8f32, -1.40f32, 20.2f32, 3.9f32, 0.44f32, 2.9f32)
+    // Mid-level hub.
+    add_platform(mut b, -1.0f32, 2.22f32, 6.6f32, 5.2f32, 0.50f32, 3.5f32)
+    add_platform(mut b, 11.0f32, 4.58f32, 0.1f32, 3.6f32, 0.45f32, 2.7f32)
+    add_platform(mut b, -10.5f32, 6.0f32, -4.0f32, 4.0f32, 0.45f32, 3.0f32)
+    // Ring dais.
+    add_platform(mut b, 0.0f32, -1.02f32, -30.5f32, 14.5f32, 0.58f32, 6.0f32)
+    // Side floating terraces.
+    add_platform(mut b, 17.5f32, 1.8f32, -16.0f32, 3.2f32, 0.42f32, 2.5f32)
+    add_platform(mut b, -17.5f32, 2.4f32, -18.0f32, 3.3f32, 0.42f32, 2.6f32)
+    // Distant terraces fading into the dark.
+    add_platform(mut b, -25.0f32, 7.0f32, -48.0f32, 5.5f32, 0.6f32, 4.0f32)
+    add_platform(mut b, 27.0f32, 9.0f32, -54.0f32, 6.0f32, 0.6f32, 4.2f32)
+}
+
+priv fn add_bridges_and_stairs(mut b: Builder) {
+    // Winding S-curve bridge: left foreground platform -> mid hub.
+    add_bridge(
+        mut b,
+        v3(-8.5f32, 0.665f32, 25.4f32),
+        v3(-15.5f32, 1.50f32, 18.5f32),
+        v3(4.5f32, 2.50f32, 12.5f32),
+        v3(-1.0f32, 2.725f32, 8.2f32),
+        2.25f32,
+        52u64,
+        0.0f32,
+    )
+    // Long bridge from mid hub to the ring dais, sweeping left.
+    add_bridge(
+        mut b,
+        v3(-2.0f32, 2.725f32, 4.2f32),
+        v3(10.0f32, 3.8f32, -5.5f32),
+        v3(-16.5f32, 1.3f32, -17.5f32),
+        v3(-9.0f32, -0.435f32, -26.0f32),
+        2.5f32,
+        64u64,
+        11.0f32,
+    )
+    // High impossible arch between upper platforms, crossing in front of the ring.
+    add_bridge(
+        mut b,
+        v3(11.0f32, 5.035f32, 0.5f32),
+        v3(4.0f32, 13.0f32, 2.8f32),
+        v3(-7.0f32, 14.4f32, -7.5f32),
+        v3(-10.5f32, 6.455f32, -3.4f32),
+        1.75f32,
+        48u64,
+        23.0f32,
+    )
+    // Curved floating staircase: lower right platform -> mid hub.
+    add_staircase(mut b, 0u32, 34u64, 2.5f32, 4.0f32)
+    // Impossible looping staircase: foreground left platform -> high left platform.
+    add_staircase(mut b, 1u32, 42u64, 2.35f32, 16.0f32)
+}
+
+priv fn add_solids(mut b: Builder) {
+    // Flanking monoliths.
+    add_monolith(mut b, -18.5f32, 10.0f32, -17.0f32, 1.7f32, 9.5f32, 1.45f32, 0.28f32, 0.06f32)
+    add_monolith(mut b, 17.0f32, 8.2f32, -13.0f32, 1.55f32, 7.8f32, 1.3f32, -0.22f32, -0.07f32)
+    add_monolith(mut b, -14.0f32, 8.8f32, 10.0f32, 1.15f32, 6.6f32, 1.05f32, 0.35f32, 0.04f32)
+    add_monolith(mut b, 15.2f32, 7.5f32, 7.0f32, 1.25f32, 6.0f32, 1.1f32, -0.30f32, -0.05f32)
+
+    // Suspended canopies above the approach, tethered upward into the dark.
+    add_canopy(mut b, v3(-7.5f32, 19.0f32, -8.0f32), 0.22f32, 0.10f32, 5.0f32, 0.36f32, 1.4f32, 12.0f32)
+    add_canopy(mut b, v3(8.5f32, 22.5f32, -18.0f32), -0.18f32, -0.08f32, 4.2f32, 0.32f32, 1.25f32, 12.0f32)
+    add_canopy(mut b, v3(-19.0f32, 22.0f32, -28.0f32), 0.42f32, 0.18f32, 3.6f32, 0.30f32, 1.1f32, 12.0f32)
+    add_canopy(mut b, v3(18.5f32, 24.0f32, -34.0f32), -0.38f32, -0.14f32, 4.0f32, 0.30f32, 1.2f32, 12.0f32)
+
+    // Suspended geometric solids around the focal ring.
+    add_octahedron(mut b, v3(-13.8f32, 18.2f32, -23.0f32), 1.85f32, mat_obsidian(), 0.0f32, true, 13.0f32)
+    add_octahedron(mut b, v3(13.8f32, 16.0f32, -25.0f32), 1.55f32, mat_obsidian(), 0.0f32, true, 14.0f32)
+    add_octahedron(mut b, v3(7.2f32, 23.8f32, -38.0f32), 1.15f32, mat_obsidian(), 0.0f32, true, 12.0f32)
+    add_octahedron(mut b, v3(-5.4f32, 1.0f32, 16.0f32), 0.75f32, mat_gold(), 0.0f32, false, 0.0f32)
+    add_octahedron(mut b, v3(18.0f32, 4.0f32, -28.0f32), 1.25f32, mat_obsidian(), 0.0f32, true, 12.0f32)
+    add_octahedron(mut b, v3(-18.0f32, 4.5f32, -31.0f32), 1.05f32, mat_obsidian(), 0.0f32, true, 12.0f32)
+
+    // Portals standing on the side terraces (grounded, not free-floating).
+    add_portal(mut b, v3(-17.5f32, 2.91f32, -18.0f32), v3(0.94f32, 0.0f32, 0.34f32), v3(0.0f32, 1.0f32, 0.0f32), 2.3f32, 2.5f32, 0.35f32, 0.068f32, 8u64, mat_brushed_gold(), 0.0f32)
+    add_portal(mut b, v3(17.5f32, 2.31f32, -16.0f32), v3(0.92f32, 0.0f32, -0.38f32), v3(0.0f32, 1.0f32, 0.0f32), 1.9f32, 2.1f32, 0.32f32, 0.060f32, 8u64, mat_brushed_gold(), 0.0f32)
+    // Distant gateways rising from the distant terraces.
+    add_portal(mut b, v3(-25.0f32, 7.69f32, -48.0f32), v3(1.0f32, 0.0f32, 0.0f32), v3(0.0f32, 1.0f32, 0.0f32), 3.0f32, 4.6f32, 0.5f32, 0.10f32, 7u64, mat_brushed_gold(), 0.0f32)
+    add_portal(mut b, v3(27.0f32, 9.69f32, -54.0f32), v3(1.0f32, 0.0f32, 0.0f32), v3(0.0f32, 1.0f32, 0.0f32), 3.2f32, 5.0f32, 0.5f32, 0.10f32, 7u64, mat_brushed_gold(), 0.0f32)
+
+    // Distant monumental architecture fading into darkness (stepped, softened).
+    add_rbox(mut b, -38.0f32, 17.0f32, -78.0f32, 6.5f32, 27.0f32, 5.5f32, 0.9f32, 1u64, mat_distant(), 0.0f32)
+    add_rbox(mut b, -38.0f32, 45.2f32, -78.0f32, 4.4f32, 3.0f32, 4.0f32, 0.6f32, 1u64, mat_distant(), 0.0f32)
+    add_rbox(mut b, 41.0f32, 20.0f32, -88.0f32, 7.5f32, 31.0f32, 6.0f32, 0.9f32, 1u64, mat_distant(), 0.0f32)
+    add_rbox(mut b, 41.0f32, 52.2f32, -88.0f32, 5.0f32, 3.2f32, 4.4f32, 0.6f32, 1u64, mat_distant(), 0.0f32)
+    add_rbox(mut b, -24.0f32, 12.0f32, -66.0f32, 3.6f32, 18.0f32, 3.2f32, 0.6f32, 1u64, mat_distant(), 0.0f32)
+    add_rbox(mut b, 26.0f32, 13.0f32, -70.0f32, 4.0f32, 20.0f32, 3.5f32, 0.6f32, 1u64, mat_distant(), 0.0f32)
+    add_rbox(mut b, -58.0f32, 10.0f32, -105.0f32, 9.0f32, 34.0f32, 8.0f32, 1.0f32, 1u64, mat_distant(), 0.0f32)
+    add_rbox(mut b, 62.0f32, 14.0f32, -112.0f32, 10.0f32, 38.0f32, 8.5f32, 1.0f32, 1u64, mat_distant(), 0.0f32)
+
+    // Distant gold seams / beacons (thin glowing threads through the haze).
+    let seam = mat_emissive_seam()
+    add_tube(mut b, v3(-38.0f32, -7.0f32, -72.3f32), v3(-38.0f32, 42.0f32, -72.3f32), 0.085f32, 6u64, seam, 0.0f32)
+    add_tube(mut b, v3(41.0f32, -8.0f32, -82.0f32), v3(41.0f32, 49.0f32, -82.0f32), 0.095f32, 6u64, seam, 0.0f32)
+    add_tube(mut b, v3(-24.0f32, -4.0f32, -62.8f32), v3(-24.0f32, 29.0f32, -62.8f32), 0.060f32, 6u64, seam, 0.0f32)
+    add_tube(mut b, v3(26.0f32, -5.0f32, -66.6f32), v3(26.0f32, 32.0f32, -66.6f32), 0.065f32, 6u64, seam, 0.0f32)
+
+    // A dark monumental base far below (subtle reflective plane).
+    add_rbox(mut b, 0.0f32, -8.62f32, -38.0f32, 70.0f32, 0.32f32, 58.0f32, 0.25f32, 1u64, mat_floor(), 0.0f32)
+}
+
+priv fn build_scene(mut b: Builder) {
+    add_ring_assembly(mut b)
+    add_platforms(mut b)
+    add_bridges_and_stairs(mut b)
+    add_solids(mut b)
+}
+
+// ----------------------------------------------------------------------------
+// Camera & matrix helpers
+// ----------------------------------------------------------------------------
+
+priv fn m4_mul(a: Vec<f32>, b: Vec<f32>) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(16u64)
+    for col in 0..4u64 {
+        for row in 0..4u64 {
+            let sum = a[0u64 * 4u64 + row] * b[col * 4u64 + 0u64] + a[1u64 * 4u64 + row] * b[col * 4u64 + 1u64] + a[2u64 * 4u64 + row] * b[col * 4u64 + 2u64] + a[3u64 * 4u64 + row] * b[col * 4u64 + 3u64]
+            out.push(sum)
+        }
+    }
+    out
+}
+
+priv fn m4_perspective(fov_y: f32, aspect: f32, near: f32, far: f32) -> Vec<f32> {
+    let f = 1.0f32 / std.f32.tan(fov_y * 0.5f32)
+    let nf = 1.0f32 / (near - far)
+    let out = Vec.with_capacity<f32>(16u64)
+    out.push(f / aspect)
+    out.push(0.0f32)
+    out.push(0.0f32)
+    out.push(0.0f32)
+    out.push(0.0f32)
+    out.push(f)
+    out.push(0.0f32)
+    out.push(0.0f32)
+    out.push(0.0f32)
+    out.push(0.0f32)
+    out.push((far + near) * nf)
+    out.push(-1.0f32)
+    out.push(0.0f32)
+    out.push(0.0f32)
+    out.push(2.0f32 * far * near * nf)
+    out.push(0.0f32)
+    out
+}
+
+priv fn m4_look_at(eye: V3, target: V3, up: V3) -> Vec<f32> {
+    let f = vnorm(vsub(target, eye))
+    let s = vnorm(vcross(f, up))
+    let u = vcross(s, f)
+    let out = Vec.with_capacity<f32>(16u64)
+    out.push(s.x)
+    out.push(u.x)
+    out.push(-f.x)
+    out.push(0.0f32)
+    out.push(s.y)
+    out.push(u.y)
+    out.push(-f.y)
+    out.push(0.0f32)
+    out.push(s.z)
+    out.push(u.z)
+    out.push(-f.z)
+    out.push(0.0f32)
+    out.push(-vdot(s, eye))
+    out.push(-vdot(u, eye))
+    out.push(vdot(f, eye))
+    out.push(1.0f32)
+    out
+}
+
+// ----------------------------------------------------------------------------
+// Exports
+// ----------------------------------------------------------------------------
+
+@export("scene_vertex_count")
+pub fn scene_vertex_count() -> u32 {
+    let b = Builder { v: Vec.with_capacity<f32>(4_000_000u64) }
+    build_scene(mut b)
+    (b.v.len() / 13u64).to_u32()
+}
+
+@export("fill_scene")
+pub fn fill_scene(mut out: [f32]) -> u32 {
+    let b = Builder { v: Vec.with_capacity<f32>(4_000_000u64) }
+    build_scene(mut b)
+    let n = if b.v.len() < out.len() { b.v.len() } else { out.len() }
+    for i in 0..n {
+        out[i] = b.v[i]
+    }
+    n.to_u32()
+}
+
+@export("fill_lights")
+pub fn fill_lights(mut out: [f32]) -> u32 {
+    let l = Vec.with_capacity<f32>(64u64)
+    // Key directional light (front-left, high) — warm champagne sunlight.
+    let key = vnorm(v3(-0.46f32, 0.80f32, 0.38f32))
+    l.push(key.x)
+    l.push(key.y)
+    l.push(key.z)
+    l.push(2.30f32)
+    l.push(1.92f32)
+    l.push(1.38f32)
+
+    // Point lights: position xyz + colour xyz (intensity folded into colour).
+    // 1 — ring core light: washes the dais, bridge and ring face.
+    add_light(mut l, v3(0.0f32, 11.5f32, -26.5f32), 2.55f32, 2.00f32, 1.32f32)
+    // 2 — mid hub.
+    add_light(mut l, v3(-1.0f32, 3.4f32, 6.6f32), 1.05f32, 0.84f32, 0.56f32)
+    // 3 — foreground approach.
+    add_light(mut l, v3(-8.5f32, 2.5f32, 26.0f32), 0.95f32, 0.76f32, 0.52f32)
+    // 4 — right upper platform.
+    add_light(mut l, v3(11.0f32, 6.3f32, 0.1f32), 0.80f32, 0.64f32, 0.43f32)
+    // 5 — left upper platform.
+    add_light(mut l, v3(-10.5f32, 7.8f32, -4.0f32), 0.75f32, 0.60f32, 0.40f32)
+    // 6 — far ring halo.
+    add_light(mut l, v3(0.0f32, 10.0f32, -56.0f32), 1.45f32, 1.14f32, 0.76f32)
+
+    let n = if l.len() < out.len() { l.len() } else { out.len() }
+    for i in 0..n {
+        out[i] = l[i]
+    }
+    n.to_u32()
+}
+
+priv fn add_light(mut l: Vec<f32>, p: V3, r: f32, g: f32, b: f32) {
+    l.push(p.x)
+    l.push(p.y)
+    l.push(p.z)
+    l.push(r)
+    l.push(g)
+    l.push(b)
+}
+
+@export("update_camera")
+pub fn update_camera(
+    time_s: f32,
+    scroll: f32,
+    mouse_x: f32,
+    mouse_y: f32,
+    aspect: f32,
+    mut out: [f32],
+) -> u32 {
+    // Slow, continuous traversal along the original approach curve.
+    let s = clampf(0.055f32 + scroll * 0.875f32 + time_s * 0.0011f32, 0.03f32, 0.985f32)
+    let p0 = v3(-10.0f32, 4.2f32, 44.0f32)
+    let p1 = v3(-13.0f32, 7.8f32, 21.0f32)
+    let p2 = v3(12.5f32, 3.2f32, 1.0f32)
+    let p3 = v3(1.5f32, 5.4f32, -13.0f32)
+    let eye = bezier(p0, p1, p2, p3, s)
+    // Barely perceptible drift keeps the frame alive without mechanical motion.
+    let drift_x = std.f32.sin(time_s * 0.11f32) * 0.16f32
+    let drift_y = std.f32.sin(time_s * 0.16f32 + 0.8f32) * 0.09f32
+    let ep = v3(eye.x + mouse_x * 1.05f32 + drift_x, eye.y + mouse_y * 0.55f32 + drift_y, eye.z)
+    let target_y = 8.8f32 + std.f32.sin(s * PI) * 1.2f32
+    let target = v3(mouse_x * 1.8f32, target_y + mouse_y * 0.9f32, -31.0f32)
+    let fov = if aspect < 0.95f32 { 1.03f32 } else { 0.82f32 }
+    let proj = m4_perspective(fov, aspect, 0.12f32, 260.0f32)
+    let view = m4_look_at(ep, target, v3(0.0f32, 1.0f32, 0.0f32))
+    let vp = m4_mul(proj, view)
+    let n = 20u64
+    let count = if out.len() < n { out.len() } else { n }
+    for i in 0..16u64 {
+        out[i] = vp[i]
+    }
+    if count > 16u64 {
+        out[16u64] = ep.x
+    }
+    if count > 17u64 {
+        out[17u64] = ep.y
+    }
+    if count > 18u64 {
+        out[18u64] = ep.z
+    }
+    if count > 19u64 {
+        out[19u64] = time_s
+    }
+    count.to_u32()
+}
