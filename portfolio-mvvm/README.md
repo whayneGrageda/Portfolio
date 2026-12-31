@@ -110,6 +110,8 @@ The home page opens with a full-viewport pinned stage (`src/infrastructure/servi
 | `0.888 ? 0.975` | The hero (portrait, headline, actions, badges) transitions in from black with a staggered reveal. |
 | `0.975 ? 1.0` | Intro complete; the liquid-glass navigation tab bar appears and normal section scrolling resumes. |
 
+**Hero stop:** the end of the pin is a stop, not a pass-through. Wheel, touch, scroll keys and scrollbar overshoot are clamped at the hero frame until the hero reveal animation has finished **and** the hero portrait, badges and fonts are loaded (5 s safety cap). After that, scrolling continues into the next section. Scrolling back up into the scene always works and re-arms the stop for the next visit.
+
 Scrolling back up reverses the whole sequence: hero dissolves to black, then the scene fades back in at the reversed camera position. With `prefers-reduced-motion: reduce`, the pin and WebGL scene are skipped and the hero is shown immediately.
 
 The Blood source, compiled WASM and renderer notes live in `src/infrastructure/engineering-dimension/README.md`. To refresh the embedded scene after editing the Blood source:

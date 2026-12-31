@@ -51,6 +51,14 @@ node scripts/embed-scene.mjs
   | `0.888 → 0.975` | Hero transitions in from black (GSAP reveal, staggered content) |
   | `0.975 → 1.0` | Intro complete; navigation tab bar becomes visible |
 
+  **Hero stop:** reaching the end of the pin (the hero frame) does not roll
+  straight into the page. Scrolling past the hero is held — wheel, touch,
+  scroll keys and scroll overshoot are clamped at the hero — until the reveal
+  animation has completed **and** the hero portrait, badges and fonts are
+  loaded (5 s safety cap). The stop then releases and scrolling continues into
+  the next section. Scrolling back up into the scene always works and re-arms
+  the stop for the next pass.
+
   Scrolling back reverses everything: the hero dissolves, the screen returns to
   black, then the scene fades back in at the reversed camera position.
 
@@ -77,5 +85,6 @@ or the stage is off-screen.
 
 `window.__introStage()` returns the current scroll trigger progress, the
 smoothed stage progress, quality tier, canvas size and active WebGL features
-(MSAA / HDR / AO / DOF / shadow format). Read-only; used by the screenshot
-checks.
+(MSAA / HDR / AO / DOF / shadow format), plus the hero‑stop state
+(`heroStop.eligible / ready / revealDone / assetsLoaded`). Read-only; used by
+the screenshot checks.
