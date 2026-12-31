@@ -90,13 +90,31 @@ tools/build.ps1       One-shot check + build + embed
   metal/rough/emission, flow coordinate); 280k vertices, one draw call per pass.
 - **PBR** GGX specular + Lambert diffuse, metallic Fresnel, 16 procedural point
   samples and a hemisphere ambient term.
-- **Procedural variation** — world-space value noise drives albedo patina,
-  roughness breakup, directional brushing on metals and a small micro-normal
-  tilt on brushed surfaces; kept low-frequency so nothing sparkles or aliases.
+- **Procedural roughness map + procedural noise** — world-space value noise drives
+  albedo patina, a procedural roughness map (patina breakup + directional brushed
+  streaks on metals) and low-frequency colour variation; kept smooth so nothing
+  sparkles or aliases in the distance.
+- **Procedural normal mapping** — a finite-difference gradient of a world-space
+  detail-height field is projected onto the tangent plane and applied as a bump
+  normal: brushed metals get micro-grooves, polished glass a faint waviness,
+  rough surfaces stay calm. No textures are used.
+- **Planar reflection** — the polished base floor gets a true mirror pass: the
+  architecture above it is rendered from a mirrored camera (half resolution,
+  clipped at the floor plane) into a float target, projected in the floor shader,
+  softened with a small blur kernel and rippled by the procedural normal, on top
+  of the analytic ring reflection used by every other surface.
 - **Procedural environment** — a dark studio dome with warm/cool softboxes, a
   broad warm hall fill, ceiling strips for satin surfaces, and an **analytic
   reflection of the dimensional ring** (plane `z = -31`) so glass decks and
   metals pick up the ring's gold band and luminous filament.
+- **Volumetric fog** — a ray-marched single-scattering pass in the composite:
+  thin ambient haze, a warm ring pocket and low mist, each sample lit by the ring
+  core and warm hall bounce with transmittance and drifting wisp modulation,
+  stopped at scene depth so architecture occludes the glow correctly.
+- **Fresnel rim light** — an explicit view-dependent rim term (warm champagne on
+  metals, cool neutral on glass/graphite) lifts silhouettes from the black hall.
+- **Not applicable / skipped** — subsurface scattering (no organic or frosted
+  translucent materials) and water caustics (no liquid surfaces in this scene).
 - **Shadows (PCSS)** — a 4096² shadow map is auto-fitted to the architecture
   bounds and rendered once (static key light). A wide blocker search estimates
   the occluder distance, then a variable-radius disc filter produces the
@@ -119,9 +137,12 @@ tools/build.ps1       One-shot check + build + embed
 
 ### Debug hooks
 
-- `?exposure=1.4` overrides the composite exposure (0.2–6) for inspection.
-- `window.__engdim.info()` reports targets, active features (MSAA/AO/DOF/shadow
-  map format/fitted shadow bounds) and camera state.
+- `?exposure=1.4` overrides the composite exposure (0.2–6) for inspection;
+  `?novol` and `?noplanar` disable the volumetric fog / planar floor reflection
+  for A/B diagnostics.
+- `window.__engdim.info()` reports targets, active features (MSAA/AO/DOF/planar
+  reflection/volumetric fog/shadow map format/fitted shadow bounds) and camera
+  state.
 - `window.__engdim.setScroll(value, immediate)` / `setMouse(x, y, immediate)`
   set input deterministically for automated screenshots.
 

@@ -73,13 +73,26 @@ node scripts/embed-scene.mjs
 
 ## Renderer summary
 
-Raw WebGL2, no Three.js: PBR (GGX) with procedural material variation,
-procedural environment with an analytic reflection of the ring, 4096²
-auto-fitted PCSS soft shadows, dual-radius screen-space AO (broad + contact),
-4× MSAA HDR pass, DOF, soft bloom, ACES tonemap, atmosphere and warm backdrop
-glow. Quality tiers (`high` / `medium` / `low`) scale render pixels, MSAA
-samples, shadow-map size and DOF. Rendering pauses while the hero is revealed
-or the stage is off-screen.
+Raw WebGL2, no Three.js:
+
+- **PBR** (GGX): procedural roughness map (patina + directional brush streaks),
+  procedural **normal mapping** from a world-space detail height field, metallic
+  Fresnel, 6 point lights + key light, hemisphere ambient.
+- **Planar reflection** pass for the polished base floor (mirrored camera, half
+  resolution, clipped at the floor plane, blurred/rippled with the procedural
+  normal), layered over the analytic environment reflection of the ring.
+- **Volumetric fog**: ray-marched single scattering (10 steps) with drifting
+  wisps, warm ring pocket and low mist, stopped at scene depth.
+- **Fresnel rim light** for silhouette separation (warm metals, cool glass).
+- **PCSS soft shadows** from a 4096² auto-fitted shadow map, **dual-radius AO**
+  (broad + contact), **4× MSAA HDR** pass, **DOF**, **emissive bloom**,
+  **ACES tonemap**, exp² depth fog, backdrop glow, vignette and grain.
+- Not applicable to this scene and intentionally skipped: subsurface scattering
+  (no translucent organic materials) and water caustics (no liquid surfaces).
+
+Quality tiers (`high` / `medium` / `low`) scale render pixels, MSAA samples,
+shadow-map size, DOF, planar-reflection resolution (off on low) and volumetric
+strength. Rendering pauses while the hero is revealed or the stage is off-screen.
 
 ## Debug hook
 

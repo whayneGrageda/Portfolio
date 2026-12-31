@@ -51,12 +51,16 @@ interface QualityTier {
   samples: number;
   shadowSize: number;
   dof: boolean;
+  /** Resolution scale of the planar floor reflection pass (0 disables it). */
+  planarScale: number;
+  /** Strength of the ray-marched volumetric fog (0 disables it). */
+  volumetric: number;
 }
 
 const QUALITY_TIERS: Record<StageQuality, QualityTier> = {
-  high: { maxPixels: 2_600_000, dprCap: 1.6, samples: 4, shadowSize: 4096, dof: true },
-  medium: { maxPixels: 1_900_000, dprCap: 1.35, samples: 4, shadowSize: 2048, dof: true },
-  low: { maxPixels: 1_150_000, dprCap: 1.0, samples: 2, shadowSize: 1024, dof: false },
+  high: { maxPixels: 2_600_000, dprCap: 1.6, samples: 4, shadowSize: 4096, dof: true, planarScale: 0.5, volumetric: 1.0 },
+  medium: { maxPixels: 1_900_000, dprCap: 1.35, samples: 4, shadowSize: 2048, dof: true, planarScale: 0.4, volumetric: 0.85 },
+  low: { maxPixels: 1_150_000, dprCap: 1.0, samples: 2, shadowSize: 1024, dof: false, planarScale: 0, volumetric: 0.55 },
 };
 
 function detectQuality(): StageQuality {
@@ -116,6 +120,10 @@ uniform vec2 uLightRange;
 uniform float uLightSize;
 uniform float uAoEnabled;
 uniform float uTime;
+uniform sampler2D uPlanar;
+uniform mat4 uReflectVP;
+uniform float uPlanarOn;
+uniform float uClipY;
 
 out vec4 oColor;
 
@@ -278,7 +286,28 @@ for (int i = 0; i < 18; i++) {
 return lit / 18.0;
 }
 
+// Detail height field used for procedural normal mapping (no textures).
+float detailHeight(vec3 p) {
+return vnoise(p * 1.5) * 0.58 + vnoise(p * 3.4 + 3.1) * 0.42;
+}
+
+// Procedural normal map: finite-difference gradient of the detail height,
+// projected onto the surface tangent plane so the geometric normal is never
+// flipped and lighting stays stable under motion.
+vec3 perturbNormal(vec3 p, vec3 n, float strength) {
+float e = 0.11;
+float c = detailHeight(p);
+vec3 g = vec3(
+  detailHeight(p + vec3(e, 0.0, 0.0)) - c,
+  detailHeight(p + vec3(0.0, e, 0.0)) - c,
+  detailHeight(p + vec3(0.0, 0.0, e)) - c
+) / e;
+g -= n * dot(g, n);
+return normalize(n - g * strength);
+}
+
 void main() {
+if (vWorld.y < uClipY) discard;
 vec3 Ng = normalize(vNormal);
 vec3 V = normalize(uCamPos - vWorld);
 vec3 baseCol = max(vColor, vec3(0.0));
@@ -300,17 +329,13 @@ vec3 albedo = pow(baseCol, vec3(2.2)) * (0.92 + 0.16 * nMid) * (0.97 + 0.06 * nF
 float metalM = clamp(metal + (nLarge - 0.5) * 0.05, 0.0, 1.0);
 vec3 F0 = mix(vec3(0.04), albedo, metalM);
 
-// Micro normal tilt: breaks up highlights on brushed metals only.
+// ---- Procedural normal map ---------------------------------------------
+// Brushed metals get visible micro-grooves, polished glass a very faint
+// waviness, rough stone stays calm. Driven entirely by world-space noise.
 vec3 N = Ng;
-if (metal > 0.5 && emission < 0.5) {
-  float e = 0.010 + rough * 0.025;
-  float n0 = vnoise(vWorld * 2.8);
-  vec3 g = vec3(
-    vnoise(vWorld * 2.8 + vec3(0.37, 0.0, 0.0)) - n0,
-    vnoise(vWorld * 2.8 + vec3(0.0, 0.37, 0.0)) - n0,
-    vnoise(vWorld * 2.8 + vec3(0.0, 0.0, 0.37)) - n0
-  );
-  N = normalize(Ng + g * e * 3.0);
+if (emission < 0.5) {
+  float nStrength = (0.003 + rough * 0.013) * (0.45 + 0.55 * metal);
+  N = perturbNormal(vWorld, Ng, nStrength);
 }
 
 // ---- Ambient occlusion: broad cavity shading + fine contact shading ----
@@ -363,12 +388,41 @@ for (int i = 0; i < 6; i++) {
 // ---- Ambient + procedural reflections ----------------------------------
 vec3 R = reflect(-V, N);
 vec3 envSpec = environment(vWorld, R, roughM);
+
+// ---- Planar reflection: projected mirror pass for the polished base -----
+// The floor is the one large planar mirror in the scene; a dedicated mirror
+// camera renders the architecture above it into a half-resolution HDR target
+// which is projected here, softened and rippled by the procedural normal.
+float floorMat = (1.0 - smoothstep(0.006, 0.02, abs(vParams.x - 0.42)))
+               * (1.0 - smoothstep(0.006, 0.02, abs(vParams.y - 0.15)));
+float floorMask = uPlanarOn * floorMat * smoothstep(0.55, 0.85, Ng.y);
+if (floorMask > 0.001) {
+  vec4 rc = uReflectVP * vec4(vWorld, 1.0);
+  vec2 ruv = rc.xy / max(rc.w, 0.0001) * 0.5 + 0.5;
+  ruv += N.xz * 0.010;
+  float blur = 0.0012 + roughM * 0.010;
+  vec3 planar = texture(uPlanar, ruv).rgb * 0.36;
+  planar += texture(uPlanar, ruv + vec2(blur, blur * 0.4)).rgb * 0.16;
+  planar += texture(uPlanar, ruv + vec2(-blur, blur * 0.6)).rgb * 0.16;
+  planar += texture(uPlanar, ruv + vec2(blur * 0.5, -blur)).rgb * 0.16;
+  planar += texture(uPlanar, ruv + vec2(-blur * 0.7, -blur * 0.5)).rgb * 0.16;
+  vec2 edge = smoothstep(vec2(0.0), vec2(0.035), ruv) * (1.0 - smoothstep(vec2(0.965), vec2(1.0), ruv));
+  envSpec = mix(envSpec, planar * 0.92 + envSpec * 0.10, floorMask * edge.x * edge.y);
+}
+
 vec3 Fenv = F0 + (max(vec3(1.0 - roughM), F0) - F0) * pow(1.0 - NdotV, 5.0);
 vec3 skyAmb = vec3(0.050, 0.055, 0.070);
 vec3 groundAmb = vec3(0.055, 0.042, 0.028);
 vec3 ambient = albedo * (1.0 - metalM) * mix(groundAmb, skyAmb, 0.5 + 0.5 * N.y);
 ambient *= mix(0.40, 1.0, aoBroad) * mix(0.55, 1.0, aoContact);
 vec3 color = direct + ambient + envSpec * Fenv * aoEnv;
+
+// ---- Fresnel rim light ---------------------------------------------------
+// A soft view-dependent lift that separates silhouettes from the dark hall:
+// warm champagne on metals, cool neutral on glass and graphite.
+float rim = pow(clamp(1.0 - NdotV, 0.0, 1.0), 4.0);
+vec3 rimTint = mix(vec3(0.40, 0.48, 0.62), vec3(1.0, 0.80, 0.52), metalM);
+color += rimTint * rim * (0.10 + 0.26 * smoothstep(0.10, 0.50, roughM)) * aoEnv;
 
 // ---- Luminous channels --------------------------------------------------
 float pulse = 1.0;
@@ -544,12 +598,46 @@ uniform float uTime;
 uniform float uFocus;
 uniform float uDofRadius;
 uniform vec2 uRingUv;
+uniform mat4 uInvViewProj;
+uniform vec3 uCamPos;
+uniform float uVolumetric;
 in vec2 vUv;
 out vec4 oColor;
 
 float linDepth(float d) {
 float z = d * 2.0 - 1.0;
 return (2.0 * uNear * uFar) / (uFar + uNear - z * (uFar - uNear));
+}
+
+vec3 worldFromDepth(vec2 uv, float depth) {
+vec4 ndc = vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+vec4 wp = uInvViewProj * ndc;
+return wp.xyz / wp.w;
+}
+
+// Volumetric fog: single-scattering ray march through a drifting haze field.
+// Density = thin ambient haze + warm pocket around the ring + low mist; each
+// sample is lit by the ring core and warm hall bounce, with transmittance.
+vec3 volumetricScatter(vec3 ro, vec3 rd, float maxDist, float jitter) {
+const int STEPS = 10;
+float dt = maxDist / float(STEPS);
+float t = dt * jitter;
+vec3 scatter = vec3(0.0);
+float trans = 1.0;
+vec3 lc = vec3(0.0, 11.0, -31.0);
+for (int i = 0; i < STEPS; i++) {
+  vec3 p = ro + rd * t;
+  float d2 = dot(lc - p, lc - p);
+  float wisp = 0.72 + 0.28 * sin(p.x * 0.21 + uTime * 0.06) * sin(p.y * 0.27 - uTime * 0.045) * sin(p.z * 0.18 + uTime * 0.05);
+  float dens = 0.018 + 0.055 * exp(-d2 / 260.0) + 0.020 * exp(-max(p.y + 4.0, 0.0) * 0.22);
+  dens *= wisp;
+  float sigma = dens * 0.035 * uVolumetric;
+  vec3 lum = vec3(1.0, 0.74, 0.46) * (1.9 / (1.0 + d2 * 0.02)) + vec3(0.34, 0.27, 0.20) * 0.18;
+  scatter += trans * lum * sigma * dt;
+  trans *= exp(-sigma * dt);
+  t += dt;
+}
+return scatter;
 }
 
 vec3 aces(vec3 x) {
@@ -597,6 +685,15 @@ if (sky) {
   bg += vec3(0.10, 0.066, 0.036) * exp(-r * 3.3) * 0.30;
   bg += vec3(0.055, 0.036, 0.020) * exp(-r * 1.25) * 0.17;
   scene = bg;
+}
+
+// Volumetric fog: ray-marched light scattering up to the scene depth.
+if (uVolumetric > 0.001) {
+  vec3 fragWorld = worldFromDepth(vUv, d);
+  vec3 rd = normalize(fragWorld - uCamPos);
+  float sceneDist = sky ? 110.0 : min(length(fragWorld - uCamPos), 110.0);
+  float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  scene += volumetricScatter(uCamPos, rd, sceneDist, jitter);
 }
 
 vec3 bloom = texture(uBloom, vUv).rgb;
@@ -713,6 +810,57 @@ function projectPoint(vp: Mat4, p: [number, number, number]): [number, number] {
   return [(x / w) * 0.5 + 0.5, (y / w) * 0.5 + 0.5];
 }
 
+// Column-major 4x4 inverse (used to rebuild world positions from depth in the
+// volumetric fog pass). Returns identity if the matrix is singular.
+function mat4Invert(m: Mat4): Mat4 {
+  const out = new Float32Array(16);
+  const a00 = m[0], a01 = m[1], a02 = m[2], a03 = m[3];
+  const a10 = m[4], a11 = m[5], a12 = m[6], a13 = m[7];
+  const a20 = m[8], a21 = m[9], a22 = m[10], a23 = m[11];
+  const a30 = m[12], a31 = m[13], a32 = m[14], a33 = m[15];
+  const b00 = a00 * a11 - a01 * a10;
+  const b01 = a00 * a12 - a02 * a10;
+  const b02 = a00 * a13 - a03 * a10;
+  const b03 = a01 * a12 - a02 * a11;
+  const b04 = a01 * a13 - a03 * a11;
+  const b05 = a02 * a13 - a03 * a12;
+  const b06 = a20 * a31 - a21 * a30;
+  const b07 = a20 * a32 - a22 * a30;
+  const b08 = a20 * a33 - a23 * a30;
+  const b09 = a21 * a32 - a22 * a31;
+  const b10 = a21 * a33 - a23 * a31;
+  const b11 = a22 * a33 - a23 * a32;
+  let det = b00 * b11 - b01 * b10 + b02 * b09 + b03 * b08 - b04 * b07 + b05 * b06;
+  if (!det) return new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  det = 1.0 / det;
+  out[0] = (a11 * b11 - a12 * b10 + a13 * b09) * det;
+  out[1] = (a02 * b10 - a01 * b11 - a03 * b09) * det;
+  out[2] = (a31 * b05 - a32 * b04 + a33 * b03) * det;
+  out[3] = (a22 * b04 - a21 * b05 - a23 * b03) * det;
+  out[4] = (a12 * b08 - a10 * b11 - a13 * b07) * det;
+  out[5] = (a00 * b11 - a02 * b08 + a03 * b07) * det;
+  out[6] = (a32 * b02 - a30 * b05 - a33 * b01) * det;
+  out[7] = (a20 * b05 - a22 * b02 + a23 * b01) * det;
+  out[8] = (a10 * b10 - a11 * b08 + a13 * b06) * det;
+  out[9] = (a01 * b08 - a00 * b10 - a03 * b06) * det;
+  out[10] = (a30 * b04 - a31 * b02 + a33 * b00) * det;
+  out[11] = (a21 * b02 - a20 * b04 - a23 * b00) * det;
+  out[12] = (a11 * b07 - a10 * b09 - a12 * b06) * det;
+  out[13] = (a00 * b09 - a01 * b07 + a02 * b06) * det;
+  out[14] = (a31 * b01 - a30 * b03 - a32 * b00) * det;
+  out[15] = (a20 * b03 - a21 * b01 + a22 * b00) * det;
+  return out;
+}
+
+// Mirror across the polished base floor (plane y = FLOOR_Y).
+const FLOOR_Y = -8.3;
+const MIRROR_FLOOR = new Float32Array([
+  1, 0, 0, 0,
+  0, -1, 0, 0,
+  0, 0, 1, 0,
+  0, 2 * FLOOR_Y, 0, 1,
+]);
+
 /* -------------------------------------------------------------------------- */
 /* Blood WASM exports                                                          */
 /* -------------------------------------------------------------------------- */
@@ -737,6 +885,8 @@ interface StageCaps {
   hdr: boolean;
   ao: boolean;
   dof: boolean;
+  planar: boolean;
+  volumetric: boolean;
   shadow: string;
 }
 
@@ -780,6 +930,7 @@ interface RenderTargets {
   single: ColorTarget | null;
   bloomA: ColorTarget;
   bloomB: ColorTarget;
+  planar: ColorTarget | null;
 }
 
 function compileShader(gl: WebGL2RenderingContext, type: number, source: string, label: string): WebGLShader {
@@ -847,7 +998,7 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
   const targetSamples = Math.min(tier.samples, maxSamples);
   const maxTextureSize = (gl.getParameter(gl.MAX_TEXTURE_SIZE) as number) || 2048;
 
-  const caps: StageCaps = { msaa: 0, hdr: canFloat, ao: false, dof: false, shadow: 'depth' };
+  const caps: StageCaps = { msaa: 0, hdr: canFloat, ao: false, dof: false, planar: false, volumetric: false, shadow: 'depth' };
 
   /* Programs ------------------------------------------------------------------ */
   const mainProgram = createProgram(gl, MAIN_VS, MAIN_FS, 'main');
@@ -1026,6 +1177,7 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     destroyColorTarget(t.single);
     destroyColorTarget(t.bloomA);
     destroyColorTarget(t.bloomB);
+    destroyColorTarget(t.planar);
     destroyMsaaTarget(t.msaa);
   }
 
@@ -1163,6 +1315,10 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     resolution: uniform(gl, mainProgram, 'uResolution'),
     aoEnabled: uniform(gl, mainProgram, 'uAoEnabled'),
     time: uniform(gl, mainProgram, 'uTime'),
+    planar: uniform(gl, mainProgram, 'uPlanar'),
+    reflectVP: uniform(gl, mainProgram, 'uReflectVP'),
+    planarOn: uniform(gl, mainProgram, 'uPlanarOn'),
+    clipY: uniform(gl, mainProgram, 'uClipY'),
   };
   const depthU = { viewProj: uniform(gl, depthProgram, 'uViewProj') };
   const aoU = {
@@ -1198,6 +1354,9 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     focus: uniform(gl, compositeProgram, 'uFocus'),
     dofRadius: uniform(gl, compositeProgram, 'uDofRadius'),
     ringUv: uniform(gl, compositeProgram, 'uRingUv'),
+    invViewProj: uniform(gl, compositeProgram, 'uInvViewProj'),
+    camPos: uniform(gl, compositeProgram, 'uCamPos'),
+    volumetric: uniform(gl, compositeProgram, 'uVolumetric'),
   };
 
   /* Targets ------------------------------------------------------------------------- */
@@ -1231,11 +1390,22 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     const bloomA = createColorTarget(bw, bh, { hdr: true });
     const bloomB = createColorTarget(bw, bh, { hdr: true });
 
+    // Planar reflection target for the polished base floor (scaled per tier).
+    const planar = tier.planarScale > 0
+      ? createColorTarget(
+          Math.max(1, Math.floor(w * tier.planarScale)),
+          Math.max(1, Math.floor(h * tier.planarScale)),
+          { hdr: true, depth: true },
+        )
+      : null;
+
     const sceneReady = !!(msaa ? resolve?.ok : single?.ok);
     caps.msaa = msaa ? targetSamples : 0;
     caps.ao = sceneReady && depth.ok && ao.ok;
     caps.dof = sceneReady && depth.ok && tier.dof;
-    return { w, h, depth, ao, msaa, resolve, single, bloomA, bloomB };
+    caps.planar = sceneReady && !!planar && planar.ok;
+    caps.volumetric = sceneReady && depth.ok;
+    return { w, h, depth, ao, msaa, resolve, single, bloomA, bloomB, planar };
   }
 
   function resize(cssWidth: number, cssHeight: number, devicePixelRatio: number): void {
@@ -1283,6 +1453,9 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     const cam = camBuffer();
     const camPos = [cam[16], cam[17], cam[18]];
     const vp = cam.subarray(0, 16);
+    const planar = caps.planar && rt.planar ? rt.planar : null;
+    const reflectVP = planar ? mat4Mul(vp, MIRROR_FLOOR) : null;
+    const mirrorCam = [camPos[0], 2 * FLOOR_Y - camPos[1], camPos[2]];
 
     const sceneFbo = rt.msaa ? rt.msaa.fbo : (rt.single as ColorTarget).fbo;
     const sceneTex = rt.msaa ? (rt.resolve as ColorTarget).tex : (rt.single as ColorTarget).tex;
@@ -1328,6 +1501,49 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
       drawFullscreen(aoProgram);
     }
 
+    /* 2b — Planar reflection pass (mirror camera below the base floor) --------- */
+    if (planar && reflectVP) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, planar.fbo);
+      setViewport(planar.w, planar.h);
+      gl.disable(gl.BLEND);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthFunc(gl.LEQUAL);
+      gl.depthMask(true);
+      gl.disable(gl.CULL_FACE);
+      gl.clearColor(0.0035, 0.0038, 0.005, 1);
+      gl.clearDepth(1);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.useProgram(mainProgram);
+      gl.uniformMatrix4fv(mainU.viewProj, false, reflectVP);
+      gl.uniform3fv(mainU.camPos, mirrorCam);
+      gl.uniform3fv(mainU.keyDir, keyDir);
+      gl.uniform3fv(mainU.keyColor, keyColor);
+      gl.uniform3fv(mainU.pointPos, pointPosArray);
+      gl.uniform3fv(mainU.pointColor, pointColorArray);
+      gl.uniformMatrix4fv(mainU.lightVP, false, shadowFit.vp);
+      gl.uniform2f(mainU.shadowWorld, shadowFit.worldW, shadowFit.worldH);
+      gl.uniform2f(mainU.lightRange, shadowFit.near, shadowFit.far);
+      gl.uniform1f(mainU.lightSize, 2.8);
+      gl.uniform2f(mainU.resolution, planar.w, planar.h);
+      gl.uniform1f(mainU.aoEnabled, 0);
+      gl.uniform1f(mainU.time, time);
+      gl.uniform1f(mainU.planarOn, 0);
+      gl.uniform1f(mainU.clipY, FLOOR_Y + 0.02);
+      gl.uniformMatrix4fv(mainU.reflectVP, false, reflectVP);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, shadowTex);
+      gl.uniform1i(mainU.shadowMap, 0);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, whiteTex);
+      gl.uniform1i(mainU.ao, 1);
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, whiteTex);
+      gl.uniform1i(mainU.planar, 2);
+      gl.bindVertexArray(vao);
+      gl.drawArrays(gl.TRIANGLES, 0, vertexCount);
+      gl.bindVertexArray(null);
+    }
+
     /* 3 — Main scene pass (MSAA HDR) -------------------------------------------- */
     gl.bindFramebuffer(gl.FRAMEBUFFER, sceneFbo);
     setViewport(w, h);
@@ -1354,12 +1570,18 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     gl.uniform2f(mainU.resolution, w, h);
     gl.uniform1f(mainU.aoEnabled, caps.ao ? 1 : 0);
     gl.uniform1f(mainU.time, time);
+    gl.uniform1f(mainU.planarOn, planar ? 1 : 0);
+    gl.uniform1f(mainU.clipY, -1000.0);
+    gl.uniformMatrix4fv(mainU.reflectVP, false, reflectVP ?? vp);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, shadowTex);
     gl.uniform1i(mainU.shadowMap, 0);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, caps.ao ? aoTex : whiteTex);
     gl.uniform1i(mainU.ao, 1);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, planar ? planar.tex : whiteTex);
+    gl.uniform1i(mainU.planar, 2);
     gl.bindVertexArray(vao);
     gl.drawArrays(gl.TRIANGLES, 0, vertexCount);
     gl.bindVertexArray(null);
@@ -1439,6 +1661,9 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     gl.uniform1f(compositeU.focus, focus);
     gl.uniform1f(compositeU.dofRadius, caps.dof ? 3.4 * (h / 900) : 0.0);
     gl.uniform2f(compositeU.ringUv, ringUv[0], ringUv[1]);
+    gl.uniformMatrix4fv(compositeU.invViewProj, false, mat4Invert(vp));
+    gl.uniform3fv(compositeU.camPos, camPos);
+    gl.uniform1f(compositeU.volumetric, caps.volumetric ? tier.volumetric : 0.0);
     drawFullscreen(compositeProgram);
   }
 
