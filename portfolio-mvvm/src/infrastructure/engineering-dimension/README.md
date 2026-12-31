@@ -90,14 +90,25 @@ Raw WebGL2, no Three.js:
 - Not applicable to this scene and intentionally skipped: subsurface scattering
   (no translucent organic materials) and water caustics (no liquid surfaces).
 
-Quality tiers (`high` / `medium` / `low`) scale render pixels, MSAA samples,
-shadow-map size, DOF, planar-reflection resolution (off on low) and volumetric
-strength. Rendering pauses while the hero is revealed or the stage is off-screen.
+Quality tiers (`high` / `medium` / `low`) scale render pixels (2.2M / 1.5M /
+0.85M), MSAA samples (4 / 2 / 0), shadow-map size, DOF, planar-reflection
+resolution (0.45 / 0.35 / off) and volumetric strength. Rendering pauses while
+the hero is revealed or the stage is off-screen.
+
+**Performance:** value noise is baked into a 64³ 3D texture (one fetch instead
+of 8 hashes per vnoise); normal mapping and fine streaks use a distance LOD;
+volumetric fog is ray-marched at half resolution in its own pass; the planar
+mirror pass is skipped when the floor is off-screen and runs without shadow
+lookups; point lights past 51 units and DOF taps beyond 8 are skipped; WebGL
+rendering is capped at ~60 fps; adaptive resolution samples frame intervals once
+per second and scales the pixel budget between 0.56× and 1.0× (disabled on
+software GL / capture tooling so screenshots stay full resolution).
 
 ## Debug hook
 
 `window.__introStage()` returns the current scroll trigger progress, the
-smoothed stage progress, quality tier, canvas size and active WebGL features
-(MSAA / HDR / AO / DOF / shadow format), plus the hero‑stop state
+smoothed stage progress, quality tier, canvas size, `renderScale` / `adaptive`
+state and active WebGL features (MSAA / HDR / AO / DOF / planar / volumetric /
+shadow format), plus the hero‑stop state
 (`heroStop.eligible / ready / revealDone / assetsLoaded`). Read-only; used by
 the screenshot checks.

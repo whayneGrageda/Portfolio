@@ -135,11 +135,31 @@ tools/build.ps1       One-shot check + build + embed
 - **Camera** — critically damped spring smoothing (no overshoot) on scroll and
   mouse input; Blood evaluates the camera from the eased values each frame.
 
+### Performance
+
+- **Baked 3D noise** — value noise is precomputed into a tileable 64³ R8 3D
+  texture; the main shader fetches it (one trilinear sample) instead of hashing
+  8 corners per `vnoise`.
+- **Distance LOD** — procedural normal mapping and fine noise / brush streaks
+  fade out beyond ~30–44 units, removing sub-pixel detail and shimmer.
+- **Half-resolution volumetric fog** — ray-marched in its own half-res pass; the
+  composite only samples the result with one bilinear fetch.
+- **Planar reflection gating** — the mirror pass is skipped when the polished
+  floor is off-screen, runs at 0.45× resolution and skips PCSS shadow lookups.
+- **Light & post trims** — point lights beyond 51 units are skipped, DOF uses 8
+  taps, bloom stays at half resolution.
+- **~60 fps cap** — on high-refresh displays WebGL rendering is throttled to
+  about 60 fps.
+- **Adaptive resolution** — real frame intervals are sampled once per second;
+  the pixel budget scales between 0.56× and 1.0× (step down below ~49 fps, step
+  up near 60 fps with a cool-down). Disabled on software rasterisers
+  (SwiftShader / llvmpipe) and with `?fixedres` so captures stay full-res.
+
 ### Debug hooks
 
 - `?exposure=1.4` overrides the composite exposure (0.2–6) for inspection;
   `?novol` and `?noplanar` disable the volumetric fog / planar floor reflection
-  for A/B diagnostics.
+  for A/B diagnostics; `?fixedres` disables adaptive resolution.
 - `window.__engdim.info()` reports targets, active features (MSAA/AO/DOF/planar
   reflection/volumetric fog/shadow map format/fitted shadow bounds) and camera
   state.

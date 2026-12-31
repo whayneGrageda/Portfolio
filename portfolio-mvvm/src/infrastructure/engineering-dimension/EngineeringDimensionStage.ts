@@ -58,9 +58,9 @@ interface QualityTier {
 }
 
 const QUALITY_TIERS: Record<StageQuality, QualityTier> = {
-  high: { maxPixels: 2_600_000, dprCap: 1.6, samples: 4, shadowSize: 4096, dof: true, planarScale: 0.5, volumetric: 1.0 },
-  medium: { maxPixels: 1_900_000, dprCap: 1.35, samples: 4, shadowSize: 2048, dof: true, planarScale: 0.4, volumetric: 0.85 },
-  low: { maxPixels: 1_150_000, dprCap: 1.0, samples: 2, shadowSize: 1024, dof: false, planarScale: 0, volumetric: 0.55 },
+  high: { maxPixels: 2_200_000, dprCap: 1.6, samples: 4, shadowSize: 4096, dof: true, planarScale: 0.45, volumetric: 1.0 },
+  medium: { maxPixels: 1_500_000, dprCap: 1.35, samples: 2, shadowSize: 2048, dof: true, planarScale: 0.35, volumetric: 0.85 },
+  low: { maxPixels: 850_000, dprCap: 1.0, samples: 0, shadowSize: 1024, dof: false, planarScale: 0, volumetric: 0.55 },
 };
 
 function detectQuality(): StageQuality {
@@ -99,6 +99,7 @@ gl_Position = uViewProj * vec4(aPos, 1.0);
 
 const MAIN_FS = `#version 300 es
 precision highp float;
+precision highp sampler3D;
 
 in vec3 vWorld;
 in vec3 vNormal;
@@ -124,27 +125,19 @@ uniform sampler2D uPlanar;
 uniform mat4 uReflectVP;
 uniform float uPlanarOn;
 uniform float uClipY;
+uniform sampler3D uNoise;
+uniform float uShadowsOn;
 
 out vec4 oColor;
 
 const float PI = 3.14159265359;
 const float GOLDEN_ANGLE = 2.39996323;
 
-float hash13(vec3 p) {
-p = fract(p * 0.1031);
-p += dot(p, p.zyx + 31.32);
-return fract((p.x + p.y) * p.z);
-}
-
+// Value noise is baked into a tileable 64^3 3D texture (8 lattice cells per
+// axis). One trilinear fetch replaces the old 8-hash procedural version:
+// the texture spans 8 noise cells, so the domain scale is 8 / 64 = 0.125.
 float vnoise(vec3 p) {
-vec3 i = floor(p);
-vec3 f = fract(p);
-f = f * f * (3.0 - 2.0 * f);
-float a = mix(hash13(i), hash13(i + vec3(1.0, 0.0, 0.0)), f.x);
-float b = mix(hash13(i + vec3(0.0, 1.0, 0.0)), hash13(i + vec3(1.0, 1.0, 0.0)), f.x);
-float c = mix(hash13(i + vec3(0.0, 0.0, 1.0)), hash13(i + vec3(1.0, 0.0, 1.0)), f.x);
-float d = mix(hash13(i + vec3(0.0, 1.0, 1.0)), hash13(i + vec3(1.0, 1.0, 1.0)), f.x);
-return mix(mix(a, b, f.y), mix(c, d, f.y), f.z);
+return texture(uNoise, p * 0.125).r;
 }
 
 float distributionGGX(vec3 N, vec3 H, float rough) {
@@ -230,6 +223,7 @@ return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 //     spread into a broad, diffused falloff.
 //  3. A variable-radius disc filter gathers the final shadow term.
 float shadowFactor(vec3 worldPos, vec3 N, vec3 L) {
+if (uShadowsOn < 0.5) return 1.0;
 vec4 sc = uLightVP * vec4(worldPos + N * 0.05, 1.0);
 vec3 p = sc.xyz / sc.w;
 p = p * 0.5 + 0.5;
@@ -315,13 +309,15 @@ float metal = clamp(vParams.x, 0.0, 1.0);
 float rough = clamp(vParams.y, 0.04, 1.0);
 float emission = vParams.z;
 
-// ---- Procedural material variation -------------------------------------
-// Low-frequency patina plus faint directional brushing; kept smooth so
-// surfaces never sparkle or alias in the distance.
+// ---- Procedural map stack: albedo patina, roughness map, brush streaks ---
+// Distance LOD: fine detail fades out with distance (invisible at range, and
+// it keeps far pixels cheap and free of sub-pixel shimmer).
+float camDist = length(uCamPos - vWorld);
+float nearDetail = 1.0 - smoothstep(24.0, 44.0, camDist);
 float nLarge = vnoise(vWorld * 0.42);
 float nMid = vnoise(vWorld * 1.6 + 11.0);
-float nFine = vnoise(vWorld * 5.0 + 3.0);
-float streak = vnoise(vec3(vWorld.x * 0.5, vWorld.y * 5.0, vWorld.z * 0.5) + 5.0);
+float nFine = camDist < 30.0 ? vnoise(vWorld * 5.0 + 3.0) : 0.5;
+float streak = (metal > 0.35 && camDist < 42.0) ? vnoise(vec3(vWorld.x * 0.5, vWorld.y * 5.0, vWorld.z * 0.5) + 5.0) : 0.5;
 float brush = smoothstep(0.35, 0.9, metal);
 float rVar = 0.45 + 0.55 * smoothstep(0.05, 0.22, rough);
 float roughM = clamp(rough + ((nLarge - 0.5) * 0.20 + (nMid - 0.5) * 0.10 + (streak - 0.5) * 0.07 * brush) * rVar, 0.04, 1.0);
@@ -329,12 +325,13 @@ vec3 albedo = pow(baseCol, vec3(2.2)) * (0.92 + 0.16 * nMid) * (0.97 + 0.06 * nF
 float metalM = clamp(metal + (nLarge - 0.5) * 0.05, 0.0, 1.0);
 vec3 F0 = mix(vec3(0.04), albedo, metalM);
 
-// ---- Procedural normal map ---------------------------------------------
+// ---- Procedural normal map (distance-LOD) -------------------------------
 // Brushed metals get visible micro-grooves, polished glass a very faint
-// waviness, rough stone stays calm. Driven entirely by world-space noise.
+// waviness, rough stone stays calm. Skipped entirely past ~44 units where
+// the micro detail is below a pixel.
 vec3 N = Ng;
-if (emission < 0.5) {
-  float nStrength = (0.003 + rough * 0.013) * (0.45 + 0.55 * metal);
+if (emission < 0.5 && nearDetail > 0.01) {
+  float nStrength = (0.003 + rough * 0.013) * (0.45 + 0.55 * metal) * nearDetail;
   N = perturbNormal(vWorld, Ng, nStrength);
 }
 
@@ -373,7 +370,7 @@ for (int i = 0; i < 6; i++) {
   float dist = sqrt(d2);
   vec3 lp = lv / max(dist, 0.0001);
   float ndl = max(dot(N, lp), 0.0);
-  if (ndl > 0.0) {
+  if (ndl > 0.0 && d2 < 2600.0) {
     float atten = 1.0 / (1.0 + 0.06 * dist + 0.024 * d2);
     vec3 H = normalize(V + lp);
     float D = distributionGGX(N, H, roughM);
@@ -433,7 +430,7 @@ if (vFlow > -500.0) {
 color += pow(baseCol, vec3(2.2)) * emission * pulse * 1.15;
 
 // ---- Atmospheric depth --------------------------------------------------
-float dist = length(uCamPos - vWorld);
+float dist = camDist;
 float fogAmt = 1.0 - exp(-pow(max(dist - 8.0, 0.0) * 0.0125, 1.75));
 float haze = exp(-length(vWorld - vec3(0.0, 11.0, -31.0)) * 0.05);
 vec3 fogCol = vec3(0.006, 0.0065, 0.008) + vec3(0.060, 0.042, 0.024) * haze;
@@ -584,6 +581,56 @@ c += texture(uTex, vUv - off * 3.2307692308).rgb * 0.0702702703;
 oColor = vec4(c, 1.0);
 }`;
 
+const VOL_FS = `#version 300 es
+precision highp float;
+uniform sampler2D uDepth;
+uniform mat4 uInvViewProj;
+uniform vec3 uCamPos;
+uniform float uTime;
+uniform float uVolStrength;
+in vec2 vUv;
+out vec4 oColor;
+
+vec3 worldFromDepth(vec2 uv, float depth) {
+vec4 ndc = vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
+vec4 wp = uInvViewProj * ndc;
+return wp.xyz / wp.w;
+}
+
+// Single-scattering ray march through a drifting haze field, evaluated at half
+// resolution (soft by nature) so the full-resolution composite pays one fetch.
+vec3 volumetricScatter(vec3 ro, vec3 rd, float maxDist, float jitter) {
+const int STEPS = 10;
+float dt = maxDist / float(STEPS);
+float t = dt * jitter;
+vec3 scatter = vec3(0.0);
+float trans = 1.0;
+vec3 lc = vec3(0.0, 11.0, -31.0);
+for (int i = 0; i < STEPS; i++) {
+  vec3 p = ro + rd * t;
+  float d2 = dot(lc - p, lc - p);
+  float wisp = 0.72 + 0.28 * sin(p.x * 0.21 + uTime * 0.06) * sin(p.y * 0.27 - uTime * 0.045) * sin(p.z * 0.18 + uTime * 0.05);
+  float dens = 0.018 + 0.055 * exp(-d2 / 260.0) + 0.020 * exp(-max(p.y + 4.0, 0.0) * 0.22);
+  dens *= wisp;
+  float sigma = dens * 0.035;
+  vec3 lum = vec3(1.0, 0.74, 0.46) * (1.9 / (1.0 + d2 * 0.02)) + vec3(0.34, 0.27, 0.20) * 0.18;
+  scatter += trans * lum * sigma * dt;
+  trans *= exp(-sigma * dt);
+  t += dt;
+}
+return scatter;
+}
+
+void main() {
+float d = texture(uDepth, vUv).r;
+bool sky = d >= 0.9999;
+vec3 wp = worldFromDepth(vUv, d);
+vec3 rd = normalize(wp - uCamPos);
+float sceneDist = sky ? 110.0 : min(length(wp - uCamPos), 110.0);
+float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+oColor = vec4(volumetricScatter(uCamPos, rd, sceneDist, jitter) * uVolStrength, 1.0);
+}`;
+
 const COMPOSITE_FS = `#version 300 es
 precision highp float;
 uniform sampler2D uScene;
@@ -598,46 +645,14 @@ uniform float uTime;
 uniform float uFocus;
 uniform float uDofRadius;
 uniform vec2 uRingUv;
-uniform mat4 uInvViewProj;
-uniform vec3 uCamPos;
-uniform float uVolumetric;
+uniform sampler2D uVol;
+uniform float uVolOn;
 in vec2 vUv;
 out vec4 oColor;
 
 float linDepth(float d) {
 float z = d * 2.0 - 1.0;
 return (2.0 * uNear * uFar) / (uFar + uNear - z * (uFar - uNear));
-}
-
-vec3 worldFromDepth(vec2 uv, float depth) {
-vec4 ndc = vec4(uv * 2.0 - 1.0, depth * 2.0 - 1.0, 1.0);
-vec4 wp = uInvViewProj * ndc;
-return wp.xyz / wp.w;
-}
-
-// Volumetric fog: single-scattering ray march through a drifting haze field.
-// Density = thin ambient haze + warm pocket around the ring + low mist; each
-// sample is lit by the ring core and warm hall bounce, with transmittance.
-vec3 volumetricScatter(vec3 ro, vec3 rd, float maxDist, float jitter) {
-const int STEPS = 10;
-float dt = maxDist / float(STEPS);
-float t = dt * jitter;
-vec3 scatter = vec3(0.0);
-float trans = 1.0;
-vec3 lc = vec3(0.0, 11.0, -31.0);
-for (int i = 0; i < STEPS; i++) {
-  vec3 p = ro + rd * t;
-  float d2 = dot(lc - p, lc - p);
-  float wisp = 0.72 + 0.28 * sin(p.x * 0.21 + uTime * 0.06) * sin(p.y * 0.27 - uTime * 0.045) * sin(p.z * 0.18 + uTime * 0.05);
-  float dens = 0.018 + 0.055 * exp(-d2 / 260.0) + 0.020 * exp(-max(p.y + 4.0, 0.0) * 0.22);
-  dens *= wisp;
-  float sigma = dens * 0.035 * uVolumetric;
-  vec3 lum = vec3(1.0, 0.74, 0.46) * (1.9 / (1.0 + d2 * 0.02)) + vec3(0.34, 0.27, 0.20) * 0.18;
-  scatter += trans * lum * sigma * dt;
-  trans *= exp(-sigma * dt);
-  t += dt;
-}
-return scatter;
 }
 
 vec3 aces(vec3 x) {
@@ -666,10 +681,10 @@ if (coc > 0.004) {
   float rad = uDofRadius * coc;
   vec3 acc = scene;
   float wsum = 1.0;
-  for (int i = 0; i < 10; i++) {
+  for (int i = 0; i < 8; i++) {
     float fi = float(i) + 0.5;
     float a = fi * 2.39996323;
-    float rr = sqrt(fi / 10.0) * rad;
+    float rr = sqrt(fi / 8.0) * rad;
     vec2 off = vec2(cos(a), sin(a)) * rr / uResolution;
     acc += texture(uScene, vUv + off).rgb;
     wsum += 1.0;
@@ -687,14 +702,9 @@ if (sky) {
   scene = bg;
 }
 
-// Volumetric fog: ray-marched light scattering up to the scene depth.
-if (uVolumetric > 0.001) {
-  vec3 fragWorld = worldFromDepth(vUv, d);
-  vec3 rd = normalize(fragWorld - uCamPos);
-  float sceneDist = sky ? 110.0 : min(length(fragWorld - uCamPos), 110.0);
-  float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-  scene += volumetricScatter(uCamPos, rd, sceneDist, jitter);
-}
+// Volumetric fog is ray-marched at half resolution in its own pass (soft by
+// nature) so the full-resolution composite only pays one bilinear fetch.
+if (uVolOn > 0.5) scene += texture(uVol, vUv).rgb;
 
 vec3 bloom = texture(uBloom, vUv).rgb;
 vec3 hdr = scene + bloom * uBloomStrength;
@@ -861,6 +871,92 @@ const MIRROR_FLOOR = new Float32Array([
   0, 2 * FLOOR_Y, 0, 1,
 ]);
 
+// Skip the mirror pass when the polished floor is outside the view (for
+// example in the ring close-ups): project a coarse floor grid and test it.
+const FLOOR_PROBES: ReadonlyArray<readonly [number, number]> = [
+  [-34, -24], [0, -24], [34, -24],
+  [-34, 0], [0, 0], [34, 0],
+  [-34, 22], [0, 22], [34, 22],
+  [0, -44], [-22, -44], [22, -44],
+];
+
+function floorVisible(vp: Mat4): boolean {
+  for (let i = 0; i < FLOOR_PROBES.length; i += 1) {
+    const x = FLOOR_PROBES[i][0];
+    const z = FLOOR_PROBES[i][1];
+    const cx = vp[0] * x + vp[4] * FLOOR_Y + vp[8] * z + vp[12];
+    const cy = vp[1] * x + vp[5] * FLOOR_Y + vp[9] * z + vp[13];
+    const cw = vp[3] * x + vp[7] * FLOOR_Y + vp[11] * z + vp[15];
+    if (cw > 0.1) {
+      const nx = cx / cw;
+      const ny = cy / cw;
+      if (nx > -1.15 && nx < 1.15 && ny > -1.15 && ny < 1.15) return true;
+    }
+  }
+  return false;
+}
+
+// Tileable smooth value noise baked into a 64^3 R8 3D texture (8 lattice cells
+// per axis, quintic interpolation in JS + trilinear in hardware). One texture
+// fetch replaces the old 8-hash procedural vnoise in the main shader.
+function createNoiseTexture3D(gl: WebGL2RenderingContext, size: number, lattice: number): WebGLTexture {
+  const data = new Uint8Array(size * size * size);
+  const rand = (x: number, y: number, z: number): number => {
+    let h = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(z, 1274126177);
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    h ^= h >>> 16;
+    return ((h >>> 0) % 100000) / 100000;
+  };
+  const lat = (x: number, y: number, z: number): number =>
+    rand(((x % lattice) + lattice) % lattice, ((y % lattice) + lattice) % lattice, ((z % lattice) + lattice) % lattice);
+  for (let z = 0; z < size; z += 1) {
+    for (let y = 0; y < size; y += 1) {
+      for (let x = 0; x < size; x += 1) {
+        const fx = (x / size) * lattice;
+        const fy = (y / size) * lattice;
+        const fz = (z / size) * lattice;
+        const x0 = Math.floor(fx) % lattice;
+        const y0 = Math.floor(fy) % lattice;
+        const z0 = Math.floor(fz) % lattice;
+        const tx = fx - Math.floor(fx);
+        const ty = fy - Math.floor(fy);
+        const tz = fz - Math.floor(fz);
+        const sx = tx * tx * tx * (tx * (tx * 6 - 15) + 10);
+        const sy = ty * ty * ty * (ty * (ty * 6 - 15) + 10);
+        const sz = tz * tz * tz * (tz * (tz * 6 - 15) + 10);
+        const x1 = (x0 + 1) % lattice;
+        const y1 = (y0 + 1) % lattice;
+        const z1 = (z0 + 1) % lattice;
+        const c000 = lat(x0, y0, z0);
+        const c100 = lat(x1, y0, z0);
+        const c010 = lat(x0, y1, z0);
+        const c110 = lat(x1, y1, z0);
+        const c001 = lat(x0, y0, z1);
+        const c101 = lat(x1, y0, z1);
+        const c011 = lat(x0, y1, z1);
+        const c111 = lat(x1, y1, z1);
+        const c00 = c000 + (c100 - c000) * sx;
+        const c10 = c010 + (c110 - c010) * sx;
+        const c01 = c001 + (c101 - c001) * sx;
+        const c11 = c011 + (c111 - c011) * sx;
+        const c0 = c00 + (c10 - c00) * sy;
+        const c1 = c01 + (c11 - c01) * sy;
+        data[x + y * size + z * size * size] = Math.round((c0 + (c1 - c0) * sz) * 255);
+      }
+    }
+  }
+  const tex = gl.createTexture();
+  if (!tex) throw new Error('Could not create noise texture.');
+  gl.bindTexture(gl.TEXTURE_3D, tex);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.REPEAT);
+  gl.texImage3D(gl.TEXTURE_3D, 0, gl.R8, size, size, size, 0, gl.RED, gl.UNSIGNED_BYTE, data);
+  return tex;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Blood WASM exports                                                          */
 /* -------------------------------------------------------------------------- */
@@ -891,9 +987,10 @@ interface StageCaps {
 }
 
 interface StageRenderer {
-  resize(cssWidth: number, cssHeight: number, devicePixelRatio: number): void;
+  resize(cssWidth: number, cssHeight: number, devicePixelRatio: number, renderScale: number): void;
   render(sceneT: number, time: number, mouseX: number, mouseY: number): void;
   readonly caps: StageCaps;
+  readonly software: boolean;
   dispose(): void;
 }
 
@@ -931,6 +1028,7 @@ interface RenderTargets {
   bloomA: ColorTarget;
   bloomB: ColorTarget;
   planar: ColorTarget | null;
+  vol: ColorTarget;
 }
 
 function compileShader(gl: WebGL2RenderingContext, type: number, source: string, label: string): WebGLShader {
@@ -1008,6 +1106,7 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
   const brightProgram = createProgram(gl, FS_VS, BRIGHT_FS, 'bright');
   const blurProgram = createProgram(gl, FS_VS, BLUR_FS, 'blur');
   const compositeProgram = createProgram(gl, FS_VS, COMPOSITE_FS, 'composite');
+  const volProgram = createProgram(gl, FS_VS, VOL_FS, 'vol');
 
   /* Geometry from Blood -------------------------------------------------------- */
   const vertexCount = ex.scene_vertex_count() >>> 0;
@@ -1178,6 +1277,7 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     destroyColorTarget(t.bloomA);
     destroyColorTarget(t.bloomB);
     destroyColorTarget(t.planar);
+    destroyColorTarget(t.vol);
     destroyMsaaTarget(t.msaa);
   }
 
@@ -1185,6 +1285,15 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
   const whiteTex = createTexture(1, 1, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.NEAREST);
   gl.bindTexture(gl.TEXTURE_2D, whiteTex);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([255, 255, 255, 255]));
+
+  // Baked procedural noise (replaces per-pixel hashing in the main shader).
+  const noiseTex = createNoiseTexture3D(gl, 64, 8);
+
+  // Software rasterisers (SwiftShader / llvmpipe) keep fixed resolution so
+  // capture tooling and CPU fallbacks stay crisp; real GPUs adapt dynamically.
+  const dbgInfo = gl.getExtension('WEBGL_debug_renderer_info');
+  const rendererName = dbgInfo ? String(gl.getParameter(dbgInfo.UNMASKED_RENDERER_WEBGL) || '') : '';
+  const software = /swiftshader|llvmpipe|software|basic render/i.test(rendererName);
 
   /* Shadow map (static scene + static key light) ------------------------------- */
   // R32F colour storage allows hardware-filtered depth reads (needed for the
@@ -1319,6 +1428,8 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     reflectVP: uniform(gl, mainProgram, 'uReflectVP'),
     planarOn: uniform(gl, mainProgram, 'uPlanarOn'),
     clipY: uniform(gl, mainProgram, 'uClipY'),
+    noise: uniform(gl, mainProgram, 'uNoise'),
+    shadowsOn: uniform(gl, mainProgram, 'uShadowsOn'),
   };
   const depthU = { viewProj: uniform(gl, depthProgram, 'uViewProj') };
   const aoU = {
@@ -1354,9 +1465,15 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     focus: uniform(gl, compositeProgram, 'uFocus'),
     dofRadius: uniform(gl, compositeProgram, 'uDofRadius'),
     ringUv: uniform(gl, compositeProgram, 'uRingUv'),
-    invViewProj: uniform(gl, compositeProgram, 'uInvViewProj'),
-    camPos: uniform(gl, compositeProgram, 'uCamPos'),
-    volumetric: uniform(gl, compositeProgram, 'uVolumetric'),
+    vol: uniform(gl, compositeProgram, 'uVol'),
+    volOn: uniform(gl, compositeProgram, 'uVolOn'),
+  };
+  const volU = {
+    depth: uniform(gl, volProgram, 'uDepth'),
+    invViewProj: uniform(gl, volProgram, 'uInvViewProj'),
+    camPos: uniform(gl, volProgram, 'uCamPos'),
+    time: uniform(gl, volProgram, 'uTime'),
+    strength: uniform(gl, volProgram, 'uVolStrength'),
   };
 
   /* Targets ------------------------------------------------------------------------- */
@@ -1399,19 +1516,23 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
         )
       : null;
 
+    // Half-resolution volumetric fog target (ray-marched scattering).
+    const vol = createColorTarget(Math.max(1, Math.floor(w / 2)), Math.max(1, Math.floor(h / 2)), { hdr: true });
+
     const sceneReady = !!(msaa ? resolve?.ok : single?.ok);
     caps.msaa = msaa ? targetSamples : 0;
     caps.ao = sceneReady && depth.ok && ao.ok;
     caps.dof = sceneReady && depth.ok && tier.dof;
     caps.planar = sceneReady && !!planar && planar.ok;
-    caps.volumetric = sceneReady && depth.ok;
-    return { w, h, depth, ao, msaa, resolve, single, bloomA, bloomB, planar };
+    caps.volumetric = sceneReady && depth.ok && vol.ok;
+    return { w, h, depth, ao, msaa, resolve, single, bloomA, bloomB, planar, vol };
   }
 
-  function resize(cssWidth: number, cssHeight: number, devicePixelRatio: number): void {
+  function resize(cssWidth: number, cssHeight: number, devicePixelRatio: number, renderScale = 1): void {
     let dpr = Math.min(devicePixelRatio || 1, tier.dprCap);
-    if (cssWidth * cssHeight * dpr * dpr > tier.maxPixels) {
-      dpr = Math.sqrt(tier.maxPixels / (cssWidth * cssHeight));
+    const pixelBudget = tier.maxPixels * renderScale * renderScale;
+    if (cssWidth * cssHeight * dpr * dpr > pixelBudget) {
+      dpr = Math.sqrt(pixelBudget / (cssWidth * cssHeight));
     }
     const w = Math.max(1, Math.round(cssWidth * dpr));
     const h = Math.max(1, Math.round(cssHeight * dpr));
@@ -1453,9 +1574,10 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     const cam = camBuffer();
     const camPos = [cam[16], cam[17], cam[18]];
     const vp = cam.subarray(0, 16);
-    const planar = caps.planar && rt.planar ? rt.planar : null;
+    const planar = caps.planar && rt.planar && floorVisible(vp) ? rt.planar : null;
     const reflectVP = planar ? mat4Mul(vp, MIRROR_FLOOR) : null;
     const mirrorCam = [camPos[0], 2 * FLOOR_Y - camPos[1], camPos[2]];
+    const volOn = caps.volumetric;
 
     const sceneFbo = rt.msaa ? rt.msaa.fbo : (rt.single as ColorTarget).fbo;
     const sceneTex = rt.msaa ? (rt.resolve as ColorTarget).tex : (rt.single as ColorTarget).tex;
@@ -1501,6 +1623,23 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
       drawFullscreen(aoProgram);
     }
 
+    /* 2a — Volumetric fog (half resolution, ray-marched scattering) ------------ */
+    if (volOn) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, rt.vol.fbo);
+      setViewport(rt.vol.w, rt.vol.h);
+      gl.disable(gl.DEPTH_TEST);
+      gl.depthMask(false);
+      gl.useProgram(volProgram);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, depthTex);
+      gl.uniform1i(volU.depth, 0);
+      gl.uniformMatrix4fv(volU.invViewProj, false, mat4Invert(vp));
+      gl.uniform3fv(volU.camPos, camPos);
+      gl.uniform1f(volU.time, time);
+      gl.uniform1f(volU.strength, tier.volumetric);
+      drawFullscreen(volProgram);
+    }
+
     /* 2b — Planar reflection pass (mirror camera below the base floor) --------- */
     if (planar && reflectVP) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, planar.fbo);
@@ -1527,9 +1666,13 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
       gl.uniform2f(mainU.resolution, planar.w, planar.h);
       gl.uniform1f(mainU.aoEnabled, 0);
       gl.uniform1f(mainU.time, time);
+      gl.uniform1f(mainU.shadowsOn, 0.0);
       gl.uniform1f(mainU.planarOn, 0);
       gl.uniform1f(mainU.clipY, FLOOR_Y + 0.02);
       gl.uniformMatrix4fv(mainU.reflectVP, false, reflectVP);
+      gl.activeTexture(gl.TEXTURE3);
+      gl.bindTexture(gl.TEXTURE_3D, noiseTex);
+      gl.uniform1i(mainU.noise, 3);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, shadowTex);
       gl.uniform1i(mainU.shadowMap, 0);
@@ -1570,9 +1713,13 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     gl.uniform2f(mainU.resolution, w, h);
     gl.uniform1f(mainU.aoEnabled, caps.ao ? 1 : 0);
     gl.uniform1f(mainU.time, time);
+    gl.uniform1f(mainU.shadowsOn, 1.0);
     gl.uniform1f(mainU.planarOn, planar ? 1 : 0);
     gl.uniform1f(mainU.clipY, -1000.0);
     gl.uniformMatrix4fv(mainU.reflectVP, false, reflectVP ?? vp);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_3D, noiseTex);
+    gl.uniform1i(mainU.noise, 3);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, shadowTex);
     gl.uniform1i(mainU.shadowMap, 0);
@@ -1649,6 +1796,10 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, rt.depth.ok ? depthTex : whiteTex);
     gl.uniform1i(compositeU.depth, 2);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, volOn ? rt.vol.tex : whiteTex);
+    gl.uniform1i(compositeU.vol, 3);
+    gl.uniform1f(compositeU.volOn, volOn ? 1.0 : 0.0);
 
     const focus = Math.hypot(camPos[0], camPos[1] - 11.0, camPos[2] + 31.0);
     const ringUv = projectPoint(vp, [0.0, 11.0, -31.0]);
@@ -1661,9 +1812,6 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     gl.uniform1f(compositeU.focus, focus);
     gl.uniform1f(compositeU.dofRadius, caps.dof ? 3.4 * (h / 900) : 0.0);
     gl.uniform2f(compositeU.ringUv, ringUv[0], ringUv[1]);
-    gl.uniformMatrix4fv(compositeU.invViewProj, false, mat4Invert(vp));
-    gl.uniform3fv(compositeU.camPos, camPos);
-    gl.uniform1f(compositeU.volumetric, caps.volumetric ? tier.volumetric : 0.0);
     drawFullscreen(compositeProgram);
   }
 
@@ -1671,6 +1819,7 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     destroyTargets(rt);
     rt = null;
     gl.deleteTexture(whiteTex);
+    gl.deleteTexture(noiseTex);
     gl.deleteTexture(shadowTex);
     gl.deleteFramebuffer(shadowFbo);
     gl.deleteVertexArray(vao);
@@ -1684,13 +1833,14 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     gl.deleteProgram(brightProgram);
     gl.deleteProgram(blurProgram);
     gl.deleteProgram(compositeProgram);
+    gl.deleteProgram(volProgram);
     gl.getExtension('WEBGL_lose_context')?.loseContext();
   }
 
   // Initial size so the first frame is valid even before the host measures.
   resize(Math.max(1, canvas.clientWidth || window.innerWidth), Math.max(1, canvas.clientHeight || window.innerHeight), window.devicePixelRatio || 1);
 
-  return { resize, render, caps, dispose };
+  return { resize, render, caps, software, dispose };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1727,6 +1877,14 @@ export class EngineeringDimensionStage {
   private disposed = false;
   private visible = true;
 
+  // Performance: adaptive resolution + ~60 fps frame cap.
+  private resScale = 1.0;
+  private adaptiveRes = true;
+  private lastRenderTime = 0;
+  private perfTime = 0;
+  private perfFrames = 0;
+  private resCooldown = 0;
+
   private observer: IntersectionObserver | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private resizeHandler: (() => void) | null = null;
@@ -1761,13 +1919,15 @@ export class EngineeringDimensionStage {
   }
 
   /** Debug summary used by visual tests. */
-  getInfo(): { quality: StageQuality; webgl: boolean; progress: number; width: number; height: number; caps: StageCaps | null } {
+  getInfo(): { quality: StageQuality; webgl: boolean; progress: number; width: number; height: number; renderScale: number; adaptive: boolean; caps: StageCaps | null } {
     return {
       quality: this.quality,
       webgl: !!this.renderer,
       progress: this.progress,
       width: this.canvas?.width ?? 0,
       height: this.canvas?.height ?? 0,
+      renderScale: +this.resScale.toFixed(2),
+      adaptive: this.adaptiveRes,
       caps: this.renderer ? { ...this.renderer.caps } : null,
     };
   }
@@ -1792,6 +1952,7 @@ export class EngineeringDimensionStage {
         return;
       }
       this.renderer = renderer;
+      this.adaptiveRes = !renderer.software;
       this.resizeRenderer();
     } catch (error) {
       console.warn('[EngineeringDimension] Scene renderer failed to initialise:', error);
@@ -1887,10 +2048,17 @@ export class EngineeringDimensionStage {
     const cssW = Math.max(1, Math.round(rect.width || window.innerWidth));
     const cssH = Math.max(1, Math.round(rect.height || window.innerHeight));
     try {
-      this.renderer.resize(cssW, cssH, window.devicePixelRatio || 1);
+      this.renderer.resize(cssW, cssH, window.devicePixelRatio || 1, this.resScale);
     } catch (error) {
       console.warn('[EngineeringDimension] Resize failed:', error);
     }
+  }
+
+  private applyResScale(next: number): void {
+    const clamped = clamp(next, 0.56, 1.0);
+    if (Math.abs(clamped - this.resScale) < 0.03) return;
+    this.resScale = clamped;
+    this.resizeRenderer();
   }
 
   private readonly tick = (now: number): void => {
@@ -1926,9 +2094,37 @@ export class EngineeringDimensionStage {
     }
 
     if (this.renderer && this.visible && !blackedOut) {
-      const mouseX = smoothDamp(this.pointerStateX, this.targetPointerX, 0.4, dt);
-      const mouseY = smoothDamp(this.pointerStateY, this.targetPointerY, 0.4, dt);
-      this.renderer.render(sceneT, time, mouseX, mouseY);
+      // Frame limiter: cap WebGL rendering at about 60 fps on high-refresh displays.
+      const sinceRender = this.lastRenderTime === 0 ? 16.7 : now - this.lastRenderTime;
+      if (sinceRender >= 14.5) {
+        this.lastRenderTime = now;
+        const mouseX = smoothDamp(this.pointerStateX, this.targetPointerX, 0.4, dt);
+        const mouseY = smoothDamp(this.pointerStateY, this.targetPointerY, 0.4, dt);
+        this.renderer.render(sceneT, time, mouseX, mouseY);
+
+        // Adaptive resolution: sample real frame intervals once per second and
+        // trade pixel density for frame rate (0.56x .. 1.0x of the tier budget).
+        if (this.adaptiveRes) {
+          this.perfTime += sinceRender;
+          this.perfFrames += 1;
+          if (this.perfTime >= 1000) {
+            const avg = this.perfTime / this.perfFrames;
+            this.perfTime = 0;
+            this.perfFrames = 0;
+            if (this.resCooldown > 0) {
+              this.resCooldown -= 1;
+            } else if (avg > 20.5 && this.resScale > 0.57) {
+              this.applyResScale(this.resScale - 0.12);
+              this.resCooldown = 1;
+            } else if (avg < 17.2 && this.resScale < 0.995) {
+              this.applyResScale(this.resScale + 0.07);
+              this.resCooldown = 1;
+            }
+          }
+        }
+      }
+    } else {
+      this.lastRenderTime = 0;
     }
 
     this.onFrame?.(progress);
