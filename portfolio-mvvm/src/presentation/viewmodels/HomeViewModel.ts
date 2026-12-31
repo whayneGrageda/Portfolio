@@ -3,7 +3,6 @@ import { ISkillRepository } from '@/domain/interfaces/ISkillRepository';
 import { Project } from '@models/Project';
 import { SkillGroup } from '@models/Skill';
 import { ThemeService } from '@services/ThemeService';
-import { ThreeDService } from '@services/ThreeDService';
 import { ScrollService } from '@services/ScrollService';
 
 /**
@@ -14,7 +13,6 @@ export class HomeViewModel {
   private projectRepository: IProjectRepository;
   private skillRepository: ISkillRepository;
   private themeService: ThemeService;
-  private threeDService: ThreeDService;
   private scrollService: ScrollService;
 
   // State
@@ -30,13 +28,11 @@ export class HomeViewModel {
     projectRepository: IProjectRepository,
     skillRepository: ISkillRepository,
     themeService: ThemeService,
-    threeDService: ThreeDService,
     scrollService: ScrollService
   ) {
     this.projectRepository = projectRepository;
     this.skillRepository = skillRepository;
     this.themeService = themeService;
-    this.threeDService = threeDService;
     this.scrollService = scrollService;
   }
 
@@ -65,13 +61,6 @@ export class HomeViewModel {
       this.isLoading = false;
       this.notifyChange();
     }
-  }
-
-  /**
-   * Initialize 3D hero element
-   */
-  initialize3DHero(container: HTMLElement): void {
-    this.threeDService.initialize(container);
   }
 
   /**
@@ -122,7 +111,6 @@ export class HomeViewModel {
    * Cleanup
    */
   dispose(): void {
-    this.threeDService.dispose();
     this.scrollService.dispose();
   }
 

@@ -85,30 +85,35 @@ Raw WebGL2, no Three.js:
   wisps, warm ring pocket and low mist, stopped at scene depth.
 - **Fresnel rim light** for silhouette separation (warm metals, cool glass).
 - **PCSS soft shadows** from a 4096² auto-fitted shadow map, **dual-radius AO**
-  (broad + contact), **4× MSAA HDR** pass, **DOF**, **emissive bloom**,
-  **ACES tonemap**, exp² depth fog, backdrop glow, vignette and grain.
+  (broad + contact, 12 + 8 taps), **TAA** (jittered single-sample HDR + depth
+  reprojection, replacing MSAA), **DOF**, **emissive bloom**, **ACES tonemap**,
+  exp² depth fog, backdrop glow, vignette and grain.
 - Not applicable to this scene and intentionally skipped: subsurface scattering
   (no translucent organic materials) and water caustics (no liquid surfaces).
 
-Quality tiers (`high` / `medium` / `low`) scale render pixels (2.2M / 1.5M /
-0.85M), MSAA samples (4 / 2 / 0), shadow-map size, DOF, planar-reflection
-resolution (0.45 / 0.35 / off) and volumetric strength. Rendering pauses while
-the hero is revealed or the stage is off-screen.
+Quality tiers (`high` / `medium` / `low`) scale render pixels (2.0M / 1.4M /
+0.8M), shadow-map size, DOF, planar-reflection resolution (0.45 / 0.35 / off)
+and volumetric strength. Rendering pauses while the hero is revealed or the
+stage is off-screen.
 
 **Performance:** value noise is baked into a 64³ 3D texture (one fetch instead
 of 8 hashes per vnoise); normal mapping and fine streaks use a distance LOD;
 volumetric fog is ray-marched at half resolution in its own pass; the planar
-mirror pass is skipped when the floor is off-screen and runs without shadow
-lookups; point lights past 51 units and DOF taps beyond 8 are skipped; WebGL
-rendering is capped at ~60 fps; adaptive resolution samples frame intervals once
-per second and scales the pixel budget between 0.56× and 1.0× (disabled on
-software GL / capture tooling so screenshots stay full resolution).
+mirror pass is skipped when the floor is off-screen, runs every other frame with
+the last mirror image reused in between, and does no shadow lookups; point
+lights past 51 units and DOF taps beyond 8 are skipped; SSAO runs 12 + 8 taps;
+anti-aliasing is TAA (sub-pixel Halton jitter + depth reprojection of history)
+instead of 4× MSAA; WebGL rendering is capped at ~60 fps; adaptive resolution
+samples frame intervals once per second and scales the pixel budget between
+0.56× and 1.0× (disabled on software GL / capture tooling so screenshots stay
+full resolution). The unused Three.js service was removed, cutting the JS
+bundle from ~774 KB to ~330 KB.
 
 ## Debug hook
 
 `window.__introStage()` returns the current scroll trigger progress, the
 smoothed stage progress, quality tier, canvas size, `renderScale` / `adaptive`
-state and active WebGL features (MSAA / HDR / AO / DOF / planar / volumetric /
+state and active WebGL features (TAA / HDR / AO / DOF / planar / volumetric /
 shadow format), plus the hero‑stop state
 (`heroStop.eligible / ready / revealDone / assetsLoaded`). Read-only; used by
 the screenshot checks.

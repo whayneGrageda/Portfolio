@@ -54,7 +54,6 @@ export class HomeView {
 
     // Initialize 3D and scroll after DOM is ready
     requestAnimationFrame(() => {
-      this.initialize3D();
       this.viewModel.initializeScroll();
     });
   }
@@ -76,16 +75,6 @@ export class HomeView {
     }
 
     this.renderContent(state.featuredProjects, state.skillGroups);
-  }
-
-  /**
-   * Initialize 3D hero
-   */
-  private initialize3D(): void {
-    const heroCanvas = document.getElementById('hero-3d-canvas');
-    if (heroCanvas) {
-      this.viewModel.initialize3DHero(heroCanvas);
-    }
   }
 
   /**

@@ -8,7 +8,6 @@ import './styles/model.css';
 
 // Services
 import { ThemeService } from '@services/ThemeService';
-import { ThreeDService } from '@services/ThreeDService';
 import { ScrollService } from '@services/ScrollService';
 import { RouterService } from '@services/RouterService';
 
@@ -39,7 +38,6 @@ class App {
 
   // Services (shared across views)
   private themeService: ThemeService;
-  private threeDService: ThreeDService;
   private scrollService: ScrollService;
 
   constructor() {
@@ -54,7 +52,6 @@ class App {
     this.projectRepository = new ProjectRepository();
     this.skillRepository = new SkillRepository();
     this.themeService = new ThemeService();
-    this.threeDService = new ThreeDService();
     this.scrollService = new ScrollService();
   }
 
@@ -91,7 +88,6 @@ class App {
       this.projectRepository,
       this.skillRepository,
       this.themeService,
-      this.threeDService,
       this.scrollService
     );
 
