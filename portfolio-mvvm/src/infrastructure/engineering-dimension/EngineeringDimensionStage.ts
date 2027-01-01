@@ -1635,17 +1635,26 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     const camPos = [cam[16], cam[17], cam[18]];
     const vp = cam.subarray(0, 16);
 
-    // TAA: jitter the projection by a sub-pixel Halton offset. Columns 2 of the
-    // column-major VP hold the z terms; shifting them by -jx / -jy moves the
-    // camera rays by jx / jy in NDC (clip.x += jx * w_clip).
+    // TAA: jitter the projection by a sub-pixel Halton offset (true NDC shift
+    // of +jx / +jy pixels; see the row math below).
     vpJ.set(vp);
     if (caps.taa) {
       taaSample += 1;
       const ji = (taaSample % 16) + 1;
       const jx = ((halton(ji, 2) - 0.5) * 2.0) / w;
       const jy = ((halton(ji, 3) - 0.5) * 2.0) / h;
-      vpJ[8] -= jx;
-      vpJ[9] -= jy;
+      // True NDC shift: clip.x += jx * clip.w (row 0 += jx * row 3) and
+      // clip.y += jy * clip.w (row 1 += jy * row 3). This shifts every depth
+      // by the same sub-pixel amount; modifying the z columns instead makes
+      // the offset depth-dependent (foreground geometry wobbles).
+      vpJ[0] += jx * vp[3];
+      vpJ[4] += jx * vp[7];
+      vpJ[8] += jx * vp[11];
+      vpJ[12] += jx * vp[15];
+      vpJ[1] += jy * vp[3];
+      vpJ[5] += jy * vp[7];
+      vpJ[9] += jy * vp[11];
+      vpJ[13] += jy * vp[15];
     }
 
     // Temporal planar reflection: render the mirror every other frame and reuse
