@@ -126,14 +126,11 @@ tools/build.ps1       One-shot check + build + embed
   (0.3-unit radius) for creases, intersections and grounding. AO modulates
   diffuse, ambient and indirect/specular separately, so it grounds geometry
   without turning shadows muddy.
-- **Anti-aliasing (TAA)** — temporal anti-aliasing replaces MSAA: the projection
-  is jittered by a sub-pixel Halton sequence each frame, the previous frame is
-  reprojected through depth + previous VP (static scene → no motion vectors),
-  clamped to a 3×3 neighbourhood and blended (0.11 new / 0.89 history). The
-  main pass renders single-sample HDR, which removes 4× MSAA bandwidth cost.
-- **Temporal planar reflection** — the floor mirror pass is re-rendered every
-  other frame; on reuse frames the previous mirror image is sampled with the VP
-  it was rendered with (the blur hides the one-frame lag).
+- **Anti-aliasing (MSAA 4×)** — deterministic hardware multisampling on the HDR
+  main pass, resolved to a sampleable texture (graceful fall-backs: fewer
+  samples, single-sample target or 8-bit AOVs). TAA with sub-pixel jitter was
+  prototyped and removed: on this thin, high-contrast emissive geometry the
+  per-frame sample flips caused edge shimmer, and MSAA is stable and crisper.
 - **Atmosphere & post** — exp² depth fog with a warm haze pocket around the
   ring, an atmospheric backdrop glow behind the ring, subtle depth of field
   focused on the ring, two-step soft bloom with a bright-pass threshold,
@@ -150,28 +147,25 @@ tools/build.ps1       One-shot check + build + embed
   fade out beyond ~30–44 units, removing sub-pixel detail and shimmer.
 - **Half-resolution volumetric fog** — ray-marched in its own half-res pass; the
   composite only samples the result with one bilinear fetch.
-- **Planar reflection gating + temporal reuse** — the mirror pass is skipped
-  when the polished floor is off-screen, is re-rendered only every other frame,
-  runs at 0.45× resolution and skips PCSS shadow lookups.
+- **Planar reflection gating** — the mirror pass is skipped when the polished
+  floor is off-screen, runs at 0.45× resolution and skips PCSS shadow lookups
+  (all non-temporal savings; no frame-lagged reflection reuse).
 - **Light & post trims** — point lights beyond 51 units are skipped, DOF uses 8
   taps, SSAO uses 12 + 8 taps, bloom stays at half resolution.
 - **60 fps cap** — on high-refresh displays WebGL rendering is throttled to
   about 60 fps.
-- **Sharpen** — a contrast-adaptive 4-tap unsharp mask in the composite restores
-  edge crispness after TAA and at reduced internal resolution (strength 0.30,
-  applied in HDR before DOF/bloom).
 - **Adaptive resolution** — real frame intervals are sampled once per second;
-  the pixel budget scales between 0.72× and 1.0× of 2.8 M (step down 8% below
-  ~42 fps, step up 5% above ~52 fps, with a cool-down). Disabled on software
-  rasterisers (SwiftShader / llvmpipe) and with `?fixedres` so captures stay
-  full-res.
+  the pixel budget scales between 0.72× and 1.0× of 2.4 M (step down 8% below
+  ~42 fps, step up 5% above ~52 fps, with a cool-down) and the DPR cap is 1.75.
+  Disabled on software rasterisers (SwiftShader / llvmpipe) and with
+  `?fixedres` so captures stay full-res.
 
 ### Debug hooks
 
 - `?exposure=1.4` overrides the composite exposure (0.2–6) for inspection;
   `?novol` and `?noplanar` disable the volumetric fog / planar floor reflection
   for A/B diagnostics; `?fixedres` disables adaptive resolution.
-- `window.__engdim.info()` reports targets, active features (TAA/AO/DOF/planar
+- `window.__engdim.info()` reports targets, active features (MSAA/AO/DOF/planar
   reflection/volumetric fog/shadow map format/fitted shadow bounds) and camera
   state.
 - `window.__engdim.setScroll(value, immediate)` / `setMouse(x, y, immediate)`

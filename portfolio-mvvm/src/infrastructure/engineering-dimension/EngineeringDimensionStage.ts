@@ -48,6 +48,7 @@ export interface EngineeringDimensionStageOptions {
 interface QualityTier {
   maxPixels: number;
   dprCap: number;
+  samples: number;
   shadowSize: number;
   dof: boolean;
   /** Resolution scale of the planar floor reflection pass (0 disables it). */
@@ -57,9 +58,9 @@ interface QualityTier {
 }
 
 const QUALITY_TIERS: Record<StageQuality, QualityTier> = {
-  high: { maxPixels: 2_800_000, dprCap: 1.75, shadowSize: 4096, dof: true, planarScale: 0.45, volumetric: 1.0 },
-  medium: { maxPixels: 2_000_000, dprCap: 1.5, shadowSize: 2048, dof: true, planarScale: 0.35, volumetric: 0.85 },
-  low: { maxPixels: 1_200_000, dprCap: 1.0, shadowSize: 1024, dof: false, planarScale: 0, volumetric: 0.55 },
+  high: { maxPixels: 2_400_000, dprCap: 1.75, samples: 4, shadowSize: 4096, dof: true, planarScale: 0.45, volumetric: 1.0 },
+  medium: { maxPixels: 1_700_000, dprCap: 1.5, samples: 2, shadowSize: 2048, dof: true, planarScale: 0.35, volumetric: 0.85 },
+  low: { maxPixels: 1_000_000, dprCap: 1.0, samples: 0, shadowSize: 1024, dof: false, planarScale: 0, volumetric: 0.55 },
 };
 
 function detectQuality(): StageQuality {
@@ -630,58 +631,6 @@ float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.
 oColor = vec4(volumetricScatter(uCamPos, rd, sceneDist, jitter) * uVolStrength, 1.0);
 }`;
 
-const TAA_FS = `#version 300 es
-precision highp float;
-uniform sampler2D uCurrent;
-uniform sampler2D uHistory;
-uniform sampler2D uDepth;
-uniform mat4 uInvViewProj;
-uniform mat4 uPrevViewProj;
-uniform vec2 uResolution;
-uniform float uBlend;
-uniform float uValid;
-in vec2 vUv;
-out vec4 oColor;
-
-void main() {
-vec3 cur = texture(uCurrent, vUv).rgb;
-if (uValid < 0.5) {
-  oColor = vec4(cur, 1.0);
-  return;
-}
-
-// Reproject this pixel into the previous frame through world space. The
-// scene is static, so depth is enough: no per-object motion vectors needed.
-float d = texture(uDepth, vUv).r;
-vec4 ndc = vec4(vUv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
-vec4 wp = uInvViewProj * ndc;
-wp /= wp.w;
-vec4 pc = uPrevViewProj * wp;
-vec2 puv = pc.xy / pc.w * 0.5 + 0.5;
-
-float inBounds = step(0.001, puv.x) * step(puv.x, 0.999) * step(0.001, puv.y) * step(puv.y, 0.999) * step(0.0001, pc.w);
-vec3 hist = cur;
-if (inBounds > 0.5) {
-  hist = texture(uHistory, puv).rgb;
-  // 3x3 neighbourhood clamp: rejects stale history at disocclusions and on
-  // the travelling light pulses while keeping genuine detail.
-  vec2 texel = 1.0 / uResolution;
-  vec3 m1 = texture(uCurrent, vUv + texel * vec2(-1.0, -1.0)).rgb;
-  vec3 m2 = texture(uCurrent, vUv + texel * vec2( 1.0, -1.0)).rgb;
-  vec3 m3 = texture(uCurrent, vUv + texel * vec2(-1.0,  1.0)).rgb;
-  vec3 m4 = texture(uCurrent, vUv + texel * vec2( 1.0,  1.0)).rgb;
-  vec3 lo = min(cur, min(min(m1, m2), min(m3, m4)));
-  vec3 hi = max(cur, max(max(m1, m2), max(m3, m4)));
-  vec3 ext = (hi - lo) * 0.07 + 0.0015;
-  hist = clamp(hist, lo - ext, hi + ext);
-} else {
-  inBounds = 0.0;
-}
-
-float blend = mix(1.0, uBlend, inBounds);
-oColor = vec4(mix(hist, cur, blend), 1.0);
-}`;
-
 const COMPOSITE_FS = `#version 300 es
 precision highp float;
 uniform sampler2D uScene;
@@ -695,7 +644,6 @@ uniform float uBloomStrength;
 uniform float uTime;
 uniform float uFocus;
 uniform float uDofRadius;
-uniform float uSharpen;
 uniform vec2 uRingUv;
 uniform sampler2D uVol;
 uniform float uVolOn;
@@ -729,20 +677,6 @@ if (!sky) {
   coc = clamp(max(farCoc, nearCoc), 0.0, 1.0);
 }
 vec3 scene = texture(uScene, vUv).rgb;
-
-// Contrast-adaptive unsharp mask: restores edge crispness after TAA and at
-// reduced internal resolution (kept modest so it never rings).
-if (uSharpen > 0.001) {
-  vec2 stex = 1.0 / uResolution;
-  vec3 sb = 0.25 * (
-    texture(uScene, vUv + vec2(stex.x, 0.0)).rgb +
-    texture(uScene, vUv - vec2(stex.x, 0.0)).rgb +
-    texture(uScene, vUv + vec2(0.0, stex.y)).rgb +
-    texture(uScene, vUv - vec2(0.0, stex.y)).rgb
-  );
-  scene = max(scene + (scene - sb) * uSharpen, vec3(0.0));
-}
-
 if (coc > 0.004) {
   float rad = uDofRadius * coc;
   vec3 acc = scene;
@@ -1044,7 +978,6 @@ interface BloodExports {
 
 interface StageCaps {
   msaa: number;
-  taa: boolean;
   hdr: boolean;
   ao: boolean;
   dof: boolean;
@@ -1078,16 +1011,22 @@ interface DepthTarget {
   ok: boolean;
 }
 
+interface MsaaTarget {
+  fbo: WebGLFramebuffer;
+  color: WebGLRenderbuffer;
+  depth: WebGLRenderbuffer;
+}
+
 interface RenderTargets {
   w: number;
   h: number;
   depth: DepthTarget;
   ao: ColorTarget;
-  single: ColorTarget;
+  msaa: MsaaTarget | null;
+  resolve: ColorTarget | null;
+  single: ColorTarget | null;
   bloomA: ColorTarget;
   bloomB: ColorTarget;
-  taaA: ColorTarget;
-  taaB: ColorTarget;
   planar: ColorTarget | null;
   vol: ColorTarget;
 }
@@ -1153,9 +1092,11 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
   const canFloat = !!(extFloat || extHalf);
   const hdrInternal = canFloat ? gl.RGBA16F : gl.RGBA8;
   const hdrType = canFloat ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE;
+  const maxSamples = (gl.getParameter(gl.MAX_SAMPLES) as number) || 0;
+  const targetSamples = Math.min(tier.samples, maxSamples);
   const maxTextureSize = (gl.getParameter(gl.MAX_TEXTURE_SIZE) as number) || 2048;
 
-  const caps: StageCaps = { msaa: 0, taa: false, hdr: canFloat, ao: false, dof: false, planar: false, volumetric: false, shadow: 'depth' };
+  const caps: StageCaps = { msaa: 0, hdr: canFloat, ao: false, dof: false, planar: false, volumetric: false, shadow: 'depth' };
 
   /* Programs ------------------------------------------------------------------ */
   const mainProgram = createProgram(gl, MAIN_VS, MAIN_FS, 'main');
@@ -1166,7 +1107,6 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
   const blurProgram = createProgram(gl, FS_VS, BLUR_FS, 'blur');
   const compositeProgram = createProgram(gl, FS_VS, COMPOSITE_FS, 'composite');
   const volProgram = createProgram(gl, FS_VS, VOL_FS, 'vol');
-  const taaProgram = createProgram(gl, FS_VS, TAA_FS, 'taa');
 
   /* Geometry from Blood -------------------------------------------------------- */
   const vertexCount = ex.scene_vertex_count() >>> 0;
@@ -1285,6 +1225,30 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     return { fbo, tex, w, h, ok };
   }
 
+  function createMsaaTarget(w: number, h: number, samples: number): MsaaTarget | null {
+    const fbo = gl.createFramebuffer();
+    const color = gl.createRenderbuffer();
+    const depth = gl.createRenderbuffer();
+    if (!fbo || !color || !depth) return null;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, color);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, hdrInternal, w, h);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, color);
+    gl.bindRenderbuffer(gl.RENDERBUFFER, depth);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, gl.DEPTH_COMPONENT24, w, h);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depth);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (!ok) {
+      gl.deleteFramebuffer(fbo);
+      gl.deleteRenderbuffer(color);
+      gl.deleteRenderbuffer(depth);
+      return null;
+    }
+    return { fbo, color, depth };
+  }
+
   function destroyColorTarget(target: ColorTarget | null): void {
     if (!target) return;
     gl!.deleteFramebuffer(target.fbo);
@@ -1297,17 +1261,24 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     gl!.deleteTexture(target.tex);
   }
 
+  function destroyMsaaTarget(target: MsaaTarget | null): void {
+    if (!target) return;
+    gl.deleteFramebuffer(target.fbo);
+    gl.deleteRenderbuffer(target.color);
+    gl.deleteRenderbuffer(target.depth);
+  }
+
   function destroyTargets(t: RenderTargets | null): void {
     if (!t) return;
     destroyDepthTarget(t.depth);
     destroyColorTarget(t.ao);
+    destroyColorTarget(t.resolve);
     destroyColorTarget(t.single);
     destroyColorTarget(t.bloomA);
     destroyColorTarget(t.bloomB);
-    destroyColorTarget(t.taaA);
-    destroyColorTarget(t.taaB);
     destroyColorTarget(t.planar);
     destroyColorTarget(t.vol);
+    destroyMsaaTarget(t.msaa);
   }
 
   /* 1x1 white fallback sampler -------------------------------------------------- */
@@ -1493,7 +1464,6 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     time: uniform(gl, compositeProgram, 'uTime'),
     focus: uniform(gl, compositeProgram, 'uFocus'),
     dofRadius: uniform(gl, compositeProgram, 'uDofRadius'),
-    sharpen: uniform(gl, compositeProgram, 'uSharpen'),
     ringUv: uniform(gl, compositeProgram, 'uRingUv'),
     vol: uniform(gl, compositeProgram, 'uVol'),
     volOn: uniform(gl, compositeProgram, 'uVolOn'),
@@ -1505,17 +1475,6 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     time: uniform(gl, volProgram, 'uTime'),
     strength: uniform(gl, volProgram, 'uVolStrength'),
   };
-  const taaU = {
-    current: uniform(gl, taaProgram, 'uCurrent'),
-    history: uniform(gl, taaProgram, 'uHistory'),
-    depth: uniform(gl, taaProgram, 'uDepth'),
-    invViewProj: uniform(gl, taaProgram, 'uInvViewProj'),
-    prevViewProj: uniform(gl, taaProgram, 'uPrevViewProj'),
-    resolution: uniform(gl, taaProgram, 'uResolution'),
-    blend: uniform(gl, taaProgram, 'uBlend'),
-    valid: uniform(gl, taaProgram, 'uValid'),
-  };
-
   /* Targets ------------------------------------------------------------------------- */
   const NEAR = 0.12;
   const FAR = 260.0;
@@ -1523,39 +1482,24 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
   let renderW = 0;
   let renderH = 0;
 
-  // Temporal state: TAA history ping-pong + mirror-frame reuse.
-  let taaValid = false;
-  let taaSample = 0;
-  let taaIndex = 0;
-  let planarValid = false;
-  let planarFrame = 0;
-  const planarVP = new Float32Array(16);
-  const prevVP = new Float32Array(16);
-  const vpJ = new Float32Array(16);
-
-  // Halton sequence used for sub-pixel TAA jitter (bases 2 and 3).
-  function halton(index: number, base: number): number {
-    let f = 1;
-    let r = 0;
-    let i = index;
-    while (i > 0) {
-      f /= base;
-      r += f * (i % base);
-      i = Math.floor(i / base);
-    }
-    return r;
-  }
-
   function buildTargets(w: number, h: number): RenderTargets {
     const depth = createDepthTarget(w, h);
     const aoW = Math.max(1, Math.floor(w / 2));
     const aoH = Math.max(1, Math.floor(h / 2));
     const ao = createColorTarget(aoW, aoH, {});
-    // Single-sample HDR scene target; anti-aliasing is done by TAA below.
-    const single = createColorTarget(w, h, { hdr: true, depth: true });
-    // Temporal history (ping-pong) for TAA.
-    const taaA = createColorTarget(w, h, { hdr: true });
-    const taaB = createColorTarget(w, h, { hdr: true });
+    let msaa: MsaaTarget | null = targetSamples > 0 ? createMsaaTarget(w, h, targetSamples) : null;
+    let resolve: ColorTarget | null = null;
+    if (msaa) {
+      resolve = createColorTarget(w, h, { hdr: true });
+      if (!resolve.ok) {
+        destroyMsaaTarget(msaa);
+        destroyColorTarget(resolve);
+        msaa = null;
+        resolve = null;
+      }
+    }
+    let single: ColorTarget | null = null;
+    if (!msaa) single = createColorTarget(w, h, { hdr: true, depth: true });
 
     const bw = Math.max(1, Math.floor(w / 2));
     const bh = Math.max(1, Math.floor(h / 2));
@@ -1574,14 +1518,13 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     // Half-resolution volumetric fog target (ray-marched scattering).
     const vol = createColorTarget(Math.max(1, Math.floor(w / 2)), Math.max(1, Math.floor(h / 2)), { hdr: true });
 
-    const sceneReady = single.ok;
-    caps.msaa = 0;
-    caps.taa = sceneReady && taaA.ok && taaB.ok;
+    const sceneReady = !!(msaa ? resolve?.ok : single?.ok);
+    caps.msaa = msaa ? targetSamples : 0;
     caps.ao = sceneReady && depth.ok && ao.ok;
     caps.dof = sceneReady && depth.ok && tier.dof;
     caps.planar = sceneReady && !!planar && planar.ok;
     caps.volumetric = sceneReady && depth.ok && vol.ok;
-    return { w, h, depth, ao, single, bloomA, bloomB, taaA, taaB, planar, vol };
+    return { w, h, depth, ao, msaa, resolve, single, bloomA, bloomB, planar, vol };
   }
 
   function resize(cssWidth: number, cssHeight: number, devicePixelRatio: number, renderScale = 1): void {
@@ -1599,13 +1542,9 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     canvas.height = h;
     destroyTargets(rt);
     rt = buildTargets(w, h);
-    if (!rt.single.ok) {
+    if (!rt.msaa && !rt.single?.ok) {
       throw new Error('Render targets are incomplete on this device.');
     }
-    // New targets start without history; the mirror is re-rendered first.
-    taaValid = false;
-    taaSample = 0;
-    planarValid = false;
   }
 
   function drawFullscreen(program: WebGLProgram): void {
@@ -1634,46 +1573,13 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     const cam = camBuffer();
     const camPos = [cam[16], cam[17], cam[18]];
     const vp = cam.subarray(0, 16);
-
-    // TAA: jitter the projection by a sub-pixel Halton offset (true NDC shift
-    // of +jx / +jy pixels; see the row math below).
-    vpJ.set(vp);
-    if (caps.taa) {
-      taaSample += 1;
-      const ji = (taaSample % 16) + 1;
-      const jx = ((halton(ji, 2) - 0.5) * 2.0) / w;
-      const jy = ((halton(ji, 3) - 0.5) * 2.0) / h;
-      // True NDC shift: clip.x += jx * clip.w (row 0 += jx * row 3) and
-      // clip.y += jy * clip.w (row 1 += jy * row 3). This shifts every depth
-      // by the same sub-pixel amount; modifying the z columns instead makes
-      // the offset depth-dependent (foreground geometry wobbles).
-      vpJ[0] += jx * vp[3];
-      vpJ[4] += jx * vp[7];
-      vpJ[8] += jx * vp[11];
-      vpJ[12] += jx * vp[15];
-      vpJ[1] += jy * vp[3];
-      vpJ[5] += jy * vp[7];
-      vpJ[9] += jy * vp[11];
-      vpJ[13] += jy * vp[15];
-    }
-
-    // Temporal planar reflection: render the mirror every other frame and reuse
-    // the last mirror image, sampled with the VP it was rendered with.
-    const planarAvailable = caps.planar && !!rt.planar && floorVisible(vpJ);
-    let renderPlanar = false;
-    if (planarAvailable) {
-      renderPlanar = !planarValid || (planarFrame % 2) === 0;
-      planarFrame += 1;
-    } else {
-      planarValid = false;
-    }
-    const planarOn = planarAvailable && planarValid;
-    const reflectVP = renderPlanar ? mat4Mul(vpJ, MIRROR_FLOOR) : null;
+    const planar = caps.planar && rt.planar && floorVisible(vp) ? rt.planar : null;
+    const reflectVP = planar ? mat4Mul(vp, MIRROR_FLOOR) : null;
     const mirrorCam = [camPos[0], 2 * FLOOR_Y - camPos[1], camPos[2]];
     const volOn = caps.volumetric;
 
-    const sceneFbo = rt.single.fbo;
-    const sceneCurTex = rt.single.tex;
+    const sceneFbo = rt.msaa ? rt.msaa.fbo : (rt.single as ColorTarget).fbo;
+    const sceneTex = rt.msaa ? (rt.resolve as ColorTarget).tex : (rt.single as ColorTarget).tex;
     const depthTex = rt.depth.tex;
     const aoTex = rt.ao.tex;
 
@@ -1689,7 +1595,7 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
       gl.clearDepth(1);
       gl.clear(gl.DEPTH_BUFFER_BIT);
       gl.useProgram(depthProgram);
-      gl.uniformMatrix4fv(depthU.viewProj, false, vpJ);
+      gl.uniformMatrix4fv(depthU.viewProj, false, vp);
       gl.bindVertexArray(vao);
       gl.drawArrays(gl.TRIANGLES, 0, vertexCount);
       gl.bindVertexArray(null);
@@ -1726,7 +1632,7 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, depthTex);
       gl.uniform1i(volU.depth, 0);
-      gl.uniformMatrix4fv(volU.invViewProj, false, mat4Invert(vpJ));
+      gl.uniformMatrix4fv(volU.invViewProj, false, mat4Invert(vp));
       gl.uniform3fv(volU.camPos, camPos);
       gl.uniform1f(volU.time, time);
       gl.uniform1f(volU.strength, tier.volumetric);
@@ -1734,7 +1640,7 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     }
 
     /* 2b — Planar reflection pass (mirror camera below the base floor) --------- */
-    if (renderPlanar && reflectVP) {
+    if (planar && reflectVP) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, rt.planar!.fbo);
       setViewport(rt.planar!.w, rt.planar!.h);
       gl.disable(gl.BLEND);
@@ -1778,11 +1684,9 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
       gl.bindVertexArray(vao);
       gl.drawArrays(gl.TRIANGLES, 0, vertexCount);
       gl.bindVertexArray(null);
-      planarVP.set(reflectVP);
-      planarValid = true;
     }
 
-    /* 3 — Main scene pass (HDR, TAA-jittered) ------------------------------------ */
+    /* 3 — Main scene pass (MSAA HDR) -------------------------------------------- */
     gl.bindFramebuffer(gl.FRAMEBUFFER, sceneFbo);
     setViewport(w, h);
     gl.disable(gl.BLEND);
@@ -1795,7 +1699,7 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
     gl.useProgram(mainProgram);
-    gl.uniformMatrix4fv(mainU.viewProj, false, vpJ);
+    gl.uniformMatrix4fv(mainU.viewProj, false, vp);
     gl.uniform3fv(mainU.camPos, camPos);
     gl.uniform3fv(mainU.keyDir, keyDir);
     gl.uniform3fv(mainU.keyColor, keyColor);
@@ -1809,9 +1713,9 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     gl.uniform1f(mainU.aoEnabled, caps.ao ? 1 : 0);
     gl.uniform1f(mainU.time, time);
     gl.uniform1f(mainU.shadowsOn, 1.0);
-    gl.uniform1f(mainU.planarOn, planarOn ? 1 : 0);
+    gl.uniform1f(mainU.planarOn, planar ? 1 : 0);
     gl.uniform1f(mainU.clipY, -1000.0);
-    gl.uniformMatrix4fv(mainU.reflectVP, false, planarOn ? planarVP : vpJ);
+    gl.uniformMatrix4fv(mainU.reflectVP, false, reflectVP ?? vp);
     gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_3D, noiseTex);
     gl.uniform1i(mainU.noise, 3);
@@ -1822,42 +1726,18 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     gl.bindTexture(gl.TEXTURE_2D, caps.ao ? aoTex : whiteTex);
     gl.uniform1i(mainU.ao, 1);
     gl.activeTexture(gl.TEXTURE2);
-    gl.bindTexture(gl.TEXTURE_2D, planarOn && rt.planar ? rt.planar.tex : whiteTex);
+    gl.bindTexture(gl.TEXTURE_2D, planar ? planar.tex : whiteTex);
     gl.uniform1i(mainU.planar, 2);
     gl.bindVertexArray(vao);
     gl.drawArrays(gl.TRIANGLES, 0, vertexCount);
     gl.bindVertexArray(null);
 
-    /* 4 — TAA resolve: reproject history, clamp to the neighbourhood, blend ---- */
-    const taaRead = taaIndex === 0 ? rt.taaA : rt.taaB;
-    const taaWrite = taaIndex === 0 ? rt.taaB : rt.taaA;
-    let resolvedTex = sceneCurTex;
-    if (caps.taa) {
-      gl.bindFramebuffer(gl.FRAMEBUFFER, taaWrite.fbo);
-      setViewport(w, h);
-      gl.disable(gl.DEPTH_TEST);
-      gl.depthMask(false);
-      gl.disable(gl.BLEND);
-      gl.useProgram(taaProgram);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, sceneCurTex);
-      gl.uniform1i(taaU.current, 0);
-      gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D, taaRead.tex);
-      gl.uniform1i(taaU.history, 1);
-      gl.activeTexture(gl.TEXTURE2);
-      gl.bindTexture(gl.TEXTURE_2D, depthTex);
-      gl.uniform1i(taaU.depth, 2);
-      gl.uniformMatrix4fv(taaU.invViewProj, false, mat4Invert(vpJ));
-      gl.uniformMatrix4fv(taaU.prevViewProj, false, taaValid ? prevVP : vpJ);
-      gl.uniform2f(taaU.resolution, w, h);
-      gl.uniform1f(taaU.blend, 0.14);
-      gl.uniform1f(taaU.valid, taaValid ? 1.0 : 0.0);
-      drawFullscreen(taaProgram);
-      taaIndex = 1 - taaIndex;
-      resolvedTex = taaWrite.tex;
-      prevVP.set(vpJ);
-      taaValid = true;
+    /* 4 — Resolve MSAA to a sampleable HDR texture ------------------------------- */
+    if (rt.msaa && rt.resolve) {
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, rt.msaa.fbo);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, rt.resolve.fbo);
+      gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     }
 
     /* 5 — Bloom: threshold, then two widening separable blurs ------------------- */
@@ -1869,7 +1749,7 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     setViewport(rt.bloomA.w, rt.bloomA.h);
     gl.useProgram(brightProgram);
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, resolvedTex);
+    gl.bindTexture(gl.TEXTURE_2D, sceneTex);
     gl.uniform1i(brightU.tex, 0);
     gl.uniform1f(brightU.threshold, 0.95);
     drawFullscreen(brightProgram);
@@ -1907,7 +1787,7 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     gl.useProgram(compositeProgram);
 
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, resolvedTex);
+    gl.bindTexture(gl.TEXTURE_2D, sceneTex);
     gl.uniform1i(compositeU.scene, 0);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, rt.bloomA.tex);
@@ -1930,7 +1810,6 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     gl.uniform1f(compositeU.time, time);
     gl.uniform1f(compositeU.focus, focus);
     gl.uniform1f(compositeU.dofRadius, caps.dof ? 3.4 * (h / 900) : 0.0);
-    gl.uniform1f(compositeU.sharpen, 0.30);
     gl.uniform2f(compositeU.ringUv, ringUv[0], ringUv[1]);
     drawFullscreen(compositeProgram);
   }

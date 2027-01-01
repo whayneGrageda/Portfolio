@@ -85,37 +85,34 @@ Raw WebGL2, no Three.js:
   wisps, warm ring pocket and low mist, stopped at scene depth.
 - **Fresnel rim light** for silhouette separation (warm metals, cool glass).
 - **PCSS soft shadows** from a 4096² auto-fitted shadow map, **dual-radius AO**
-  (broad + contact, 12 + 8 taps), **TAA** (jittered single-sample HDR + depth
-  reprojection, replacing MSAA), a **contrast-adaptive sharpen pass** in the
-  composite to keep edges crisp, **DOF**, **emissive bloom**, **ACES tonemap**,
-  exp² depth fog, backdrop glow, vignette and grain.
+  (broad + contact, 12 + 8 taps), **MSAA 4×** (deterministic hardware
+  anti-aliasing; a TAA prototype was removed because thin high-contrast emissive
+  rails shimmered under per-frame jitter), **DOF**, **emissive bloom**,
+  **ACES tonemap**, exp² depth fog, backdrop glow, vignette and grain.
 - Not applicable to this scene and intentionally skipped: subsurface scattering
   (no translucent organic materials) and water caustics (no liquid surfaces).
 
-Quality tiers (`high` / `medium` / `low`) scale render pixels (2.8M / 2.0M /
-1.2M) and DPR caps (1.75 / 1.5 / 1.0), shadow-map size, DOF, planar-reflection
-resolution (0.45 / 0.35 / off) and volumetric strength. Rendering pauses while
-the hero is revealed or the stage is off-screen.
+Quality tiers (`high` / `medium` / `low`) scale render pixels (2.4M / 1.7M /
+1.0M) and DPR caps (1.75 / 1.5 / 1.0), MSAA samples (4 / 2 / 0), shadow-map
+size, DOF, planar-reflection resolution (0.45 / 0.35 / off) and volumetric
+strength. Rendering pauses while the hero is revealed or the stage is off-screen.
 
 **Performance:** value noise is baked into a 64³ 3D texture (one fetch instead
 of 8 hashes per vnoise); normal mapping and fine streaks use a distance LOD;
 volumetric fog is ray-marched at half resolution in its own pass; the planar
-mirror pass is skipped when the floor is off-screen, runs every other frame with
-the last mirror image reused in between, and does no shadow lookups; point
-lights past 51 units and DOF taps beyond 8 are skipped; SSAO runs 12 + 8 taps;
-anti-aliasing is TAA (sub-pixel Halton jitter + depth reprojection of history)
-instead of 4× MSAA; a contrast-adaptive unsharp mask (0.30) restores edge
-crispness after TAA; WebGL rendering is capped at ~60 fps; adaptive resolution
-samples frame intervals once per second and scales the pixel budget between
-0.72× and 1.0× (step down only below ~42 fps; disabled on software GL / capture
-tooling so screenshots stay full resolution). The unused Three.js service was
-removed, cutting the JS bundle from ~774 KB to ~330 KB.
+mirror pass is skipped when the floor is off-screen, runs at 0.45×/0.35× and
+does no shadow lookups; point lights past 51 units and DOF taps beyond 8 are
+skipped; SSAO runs 12 + 8 taps; WebGL rendering is capped at ~60 fps; adaptive
+resolution samples frame intervals once per second and scales the pixel budget
+between 0.72× and 1.0× (step down only below ~42 fps; disabled on software GL /
+capture tooling so screenshots stay full resolution). The unused Three.js
+service was removed, cutting the JS bundle from ~774 KB to ~330 KB.
 
 ## Debug hook
 
 `window.__introStage()` returns the current scroll trigger progress, the
 smoothed stage progress, quality tier, canvas size, `renderScale` / `adaptive`
-state and active WebGL features (TAA / HDR / AO / DOF / planar / volumetric /
+state and active WebGL features (MSAA / HDR / AO / DOF / planar / volumetric /
 shadow format), plus the hero‑stop state
 (`heroStop.eligible / ready / revealDone / assetsLoaded`). Read-only; used by
 the screenshot checks.
