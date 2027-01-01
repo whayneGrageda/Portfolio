@@ -65,6 +65,35 @@ node scripts/embed-scene.mjs
 - `prefers-reduced-motion`: the WebGL stage and pin are skipped entirely; the
   hero is rendered statically with navigation available.
 
+## Scene (Blood)
+
+All geometry, materials, lights and the camera path come from
+`blood/main.blood` (387k vertices, ~83.5 KB WASM):
+
+- **Ring first** — the polished champagne-gold band is unobstructed from every
+  camera position, shouldered by a cool satin-titanium liner and rim, radial
+  clamps, eight titanium collars and a single luminous inner filament. Three
+  solid brushed-gold/titanium orbital bands and two restrained luminous
+  exo-arcs orbit it; a distant halo sits far behind.
+- **Connected, grounded architecture** — bridges are deep box-girder sweeps with
+  a smoked-glass deck, an underside keel, solid graphite parapets with gold cap
+  rails and one handrail per side; every platform stands on twin tapered piers
+  (flared capitals, plinth pads, slim gold collars); the ring dais is carried by
+  a stepped plinth with gold datum, titanium belt and buttress fins; monoliths
+  sit on pedestals and gateways are solid post-and-lintel frames. The two upper
+  platforms connect to the dais by symmetric cantilever sweeps that arc around
+  the ring plane, framing it rather than crossing it.
+- **Materials** — distinct polished gold, brushed gold, satin titanium, dark
+  titanium, graphite, smoked black glass, smoked glass solids, monolith and
+  distant stone, plus emissive flow/seam materials. Key and point lights are a
+  warmer champagne rather than amber.
+- **Camera** — a seven-key Catmull-Rom path evaluated purely from scroll: an
+  elevated establishing overview, a glide between the monoliths over the hub,
+  then a close approach passing the cantilevers to frame the ring. Mouse
+  parallax is subtle (±0.8 / ±0.4); scroll remains reversible and deterministic.
+  Portrait viewports use a 0.86× path and a wider lens so the full ring still
+  frames at the end of the approach.
+
 ## Controls
 
 - Scroll / trackpad / touch drag: traverse the scene (reversible).
@@ -82,13 +111,19 @@ Raw WebGL2, no Three.js:
   resolution, clipped at the floor plane, blurred/rippled with the procedural
   normal), layered over the analytic environment reflection of the ring.
 - **Volumetric fog**: ray-marched single scattering (10 steps) with drifting
-  wisps, warm ring pocket and low mist, stopped at scene depth.
-- **Fresnel rim light** for silhouette separation (warm metals, cool glass).
+  wisps, a champagne-toned ring pocket and low mist, stopped at scene depth.
+- **Fresnel rim light** for silhouette separation (champagne metals, cool glass
+  and graphite).
+- **Environment**: dark studio dome with a neutral-champagne key softbox, a
+  stronger cool blue rim softbox for titanium/glass separation, a broad hall
+  fill, ceiling strips for satin metals and the analytic reflection of the ring.
 - **PCSS soft shadows** from a 4096² auto-fitted shadow map, **dual-radius AO**
-  (broad + contact, 12 + 8 taps), **MSAA 4×** (deterministic hardware
-  anti-aliasing; a TAA prototype was removed because thin high-contrast emissive
-  rails shimmered under per-frame jitter), **DOF**, **emissive bloom**,
-  **ACES tonemap**, exp² depth fog, backdrop glow, vignette and grain.
+  (broad 1.3 / contact 0.34, strengths 1.15 / 1.35, 12 + 8 taps), **MSAA 4×**
+  (deterministic hardware anti-aliasing; a TAA prototype was removed because
+  thin high-contrast emissive rails shimmered under per-frame jitter), **DOF**
+  (8 taps, relaxed near blur), **emissive bloom** (threshold 1.05, strength
+  0.30), **ACES tonemap** at exposure 1.08, exp² depth fog, darker neutral
+  backdrop glow, gentle grade, vignette and grain.
 - Not applicable to this scene and intentionally skipped: subsurface scattering
   (no translucent organic materials) and water caustics (no liquid surfaces).
 

@@ -168,27 +168,27 @@ return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
 // horizon band, and an analytic reflection of the dimensional ring plane.
 vec3 environment(vec3 O, vec3 R, float rough) {
 float r2 = rough * rough;
-vec3 col = mix(vec3(0.034, 0.038, 0.050), vec3(0.080, 0.070, 0.058), smoothstep(-0.6, 0.85, R.y));
-col += vec3(0.036, 0.026, 0.017) * smoothstep(0.1, -0.9, R.y);
+vec3 col = mix(vec3(0.030, 0.036, 0.050), vec3(0.076, 0.072, 0.066), smoothstep(-0.6, 0.85, R.y));
+col += vec3(0.032, 0.024, 0.017) * smoothstep(0.1, -0.9, R.y);
 
 // Broad warm fill reflecting the luminous hall on the camera side. This is
 // what lets the gold band and dark glass read as rich material from the front.
 float front = pow(clamp(dot(R, normalize(vec3(0.02, 0.16, 1.0))), 0.0, 1.0), 2.6);
-col += vec3(0.95, 0.76, 0.52) * front * mix(0.34, 0.20, rough);
+col += vec3(0.95, 0.83, 0.68) * front * mix(0.34, 0.20, rough);
 
 // Warm horizon band.
 float hz = exp(-abs(R.y - 0.03) * mix(11.0, 3.0, rough));
-col += vec3(0.55, 0.42, 0.26) * hz * 0.22 * (1.0 - r2 * 0.6);
+col += vec3(0.50, 0.42, 0.31) * hz * 0.21 * (1.0 - r2 * 0.6);
 
 // Key softbox, upper-left-front.
 vec3 KD = normalize(vec3(-0.46, 0.72, 0.44));
 float kd = max(dot(R, KD), 0.0);
-col += vec3(1.0, 0.86, 0.66) * pow(kd, mix(72.0, 5.0, rough)) * mix(1.55, 0.40, rough);
+col += vec3(1.0, 0.91, 0.78) * pow(kd, mix(72.0, 5.0, rough)) * mix(1.55, 0.40, rough);
 
-// Cool rim softbox, right-back, for subtle tonal separation.
+// Cool rim softbox, right-back, for tonal separation of titanium and glass.
 vec3 RD = normalize(vec3(0.66, 0.28, -0.60));
 float rd = max(dot(R, RD), 0.0);
-col += vec3(0.46, 0.54, 0.68) * pow(rd, mix(36.0, 3.0, rough)) * mix(0.60, 0.16, rough);
+col += vec3(0.50, 0.60, 0.80) * pow(rd, mix(36.0, 3.0, rough)) * mix(0.80, 0.22, rough);
 
 // Analytic reflection of the dimensional ring (plane z = -31).
 if (O.z > -30.55 && R.z < -0.002) {
@@ -199,14 +199,14 @@ if (O.z > -30.55 && R.z < -0.002) {
   float band = smoothstep(11.12 - w, 11.12 + w, rr) * (1.0 - smoothstep(12.10 - w, 12.10 + w, rr));
   float line = exp(-pow((rr - 10.92) / (0.12 + rough * 1.4), 2.0));
   float fall = 1.0 / (1.0 + t * t * 0.00032);
-  col += (vec3(0.95, 0.72, 0.40) * band * 1.10 + vec3(1.0, 0.84, 0.60) * line * 2.1) * fall;
+  col += (vec3(0.96, 0.78, 0.52) * band * 1.08 + vec3(1.0, 0.86, 0.66) * line * 2.0) * fall;
 }
 
 // Soft luminous ceiling strips: long highlights on polished metals.
 // Only satin/brushed surfaces pick up these long ceiling highlights; glass
 // stays a clean dark mirror and very rough surfaces stay quiet.
 float strips = smoothstep(0.86, 0.985, sin(R.y * 7.0 + R.x * 2.2) * 0.5 + 0.5);
-col += vec3(1.0, 0.88, 0.68) * strips * 0.34 * smoothstep(0.10, 0.30, rough) * (1.0 - 0.55 * smoothstep(0.55, 0.95, rough));
+col += vec3(1.0, 0.91, 0.78) * strips * 0.31 * smoothstep(0.10, 0.30, rough) * (1.0 - 0.55 * smoothstep(0.55, 0.95, rough));
 return col;
 }
 
@@ -320,7 +320,7 @@ float nFine = camDist < 30.0 ? vnoise(vWorld * 5.0 + 3.0) : 0.5;
 float streak = (metal > 0.35 && camDist < 42.0) ? vnoise(vec3(vWorld.x * 0.5, vWorld.y * 5.0, vWorld.z * 0.5) + 5.0) : 0.5;
 float brush = smoothstep(0.35, 0.9, metal);
 float rVar = 0.45 + 0.55 * smoothstep(0.05, 0.22, rough);
-float roughM = clamp(rough + ((nLarge - 0.5) * 0.20 + (nMid - 0.5) * 0.10 + (streak - 0.5) * 0.07 * brush) * rVar, 0.04, 1.0);
+float roughM = clamp(rough + ((nLarge - 0.5) * 0.15 + (nMid - 0.5) * 0.07 + (streak - 0.5) * 0.07 * brush) * rVar, 0.04, 1.0);
 vec3 albedo = pow(baseCol, vec3(2.2)) * (0.92 + 0.16 * nMid) * (0.97 + 0.06 * nFine);
 float metalM = clamp(metal + (nLarge - 0.5) * 0.05, 0.0, 1.0);
 vec3 F0 = mix(vec3(0.04), albedo, metalM);
@@ -408,17 +408,17 @@ if (floorMask > 0.001) {
 }
 
 vec3 Fenv = F0 + (max(vec3(1.0 - roughM), F0) - F0) * pow(1.0 - NdotV, 5.0);
-vec3 skyAmb = vec3(0.050, 0.055, 0.070);
-vec3 groundAmb = vec3(0.055, 0.042, 0.028);
+vec3 skyAmb = vec3(0.046, 0.054, 0.072);
+vec3 groundAmb = vec3(0.052, 0.042, 0.030);
 vec3 ambient = albedo * (1.0 - metalM) * mix(groundAmb, skyAmb, 0.5 + 0.5 * N.y);
-ambient *= mix(0.40, 1.0, aoBroad) * mix(0.55, 1.0, aoContact);
+ambient *= mix(0.38, 1.0, aoBroad) * mix(0.50, 1.0, aoContact);
 vec3 color = direct + ambient + envSpec * Fenv * aoEnv;
 
 // ---- Fresnel rim light ---------------------------------------------------
 // A soft view-dependent lift that separates silhouettes from the dark hall:
 // warm champagne on metals, cool neutral on glass and graphite.
 float rim = pow(clamp(1.0 - NdotV, 0.0, 1.0), 4.0);
-vec3 rimTint = mix(vec3(0.40, 0.48, 0.62), vec3(1.0, 0.80, 0.52), metalM);
+vec3 rimTint = mix(vec3(0.42, 0.52, 0.68), vec3(1.0, 0.84, 0.64), metalM);
 color += rimTint * rim * (0.10 + 0.26 * smoothstep(0.10, 0.50, roughM)) * aoEnv;
 
 // ---- Luminous channels --------------------------------------------------
@@ -431,9 +431,9 @@ color += pow(baseCol, vec3(2.2)) * emission * pulse * 1.15;
 
 // ---- Atmospheric depth --------------------------------------------------
 float dist = camDist;
-float fogAmt = 1.0 - exp(-pow(max(dist - 8.0, 0.0) * 0.0125, 1.75));
+float fogAmt = 1.0 - exp(-pow(max(dist - 8.0, 0.0) * 0.0115, 1.75));
 float haze = exp(-length(vWorld - vec3(0.0, 11.0, -31.0)) * 0.05);
-vec3 fogCol = vec3(0.006, 0.0065, 0.008) + vec3(0.060, 0.042, 0.024) * haze;
+vec3 fogCol = vec3(0.005, 0.006, 0.008) + vec3(0.046, 0.036, 0.026) * haze;
 color = mix(color, fogCol, clamp(fogAmt, 0.0, 0.92));
 
 oColor = vec4(max(color, vec3(0.0)), 1.0);
@@ -610,10 +610,10 @@ for (int i = 0; i < STEPS; i++) {
   vec3 p = ro + rd * t;
   float d2 = dot(lc - p, lc - p);
   float wisp = 0.72 + 0.28 * sin(p.x * 0.21 + uTime * 0.06) * sin(p.y * 0.27 - uTime * 0.045) * sin(p.z * 0.18 + uTime * 0.05);
-  float dens = 0.018 + 0.055 * exp(-d2 / 260.0) + 0.020 * exp(-max(p.y + 4.0, 0.0) * 0.22);
+  float dens = 0.017 + 0.050 * exp(-d2 / 260.0) + 0.019 * exp(-max(p.y + 4.0, 0.0) * 0.22);
   dens *= wisp;
-  float sigma = dens * 0.035;
-  vec3 lum = vec3(1.0, 0.74, 0.46) * (1.9 / (1.0 + d2 * 0.02)) + vec3(0.34, 0.27, 0.20) * 0.18;
+  float sigma = dens * 0.034;
+  vec3 lum = vec3(1.0, 0.82, 0.64) * (1.55 / (1.0 + d2 * 0.02)) + vec3(0.30, 0.29, 0.27) * 0.16;
   scatter += trans * lum * sigma * dt;
   trans *= exp(-sigma * dt);
   t += dt;
@@ -673,7 +673,7 @@ bool sky = d >= 0.9999;
 float coc = 0.0;
 if (!sky) {
   float farCoc = smoothstep(uFocus * 1.12, uFocus * 2.10, z);
-  float nearCoc = smoothstep(uFocus * 0.46, uFocus * 0.12, z) * 0.72;
+  float nearCoc = smoothstep(uFocus * 0.36, uFocus * 0.09, z) * 0.62;
   coc = clamp(max(farCoc, nearCoc), 0.0, 1.0);
 }
 vec3 scene = texture(uScene, vUv).rgb;
@@ -696,9 +696,9 @@ if (coc > 0.004) {
 if (sky) {
   vec2 d = (vUv - uRingUv) * vec2(uResolution.x / uResolution.y, 1.0);
   float r = length(d);
-  vec3 bg = vec3(0.0042, 0.0047, 0.0065);
-  bg += vec3(0.10, 0.066, 0.036) * exp(-r * 3.3) * 0.30;
-  bg += vec3(0.055, 0.036, 0.020) * exp(-r * 1.25) * 0.17;
+  vec3 bg = vec3(0.0034, 0.0042, 0.0060);
+  bg += vec3(0.085, 0.066, 0.048) * exp(-r * 3.6) * 0.30;
+  bg += vec3(0.038, 0.032, 0.028) * exp(-r * 1.35) * 0.17;
   scene = bg;
 }
 
@@ -715,14 +715,14 @@ col = pow(col, vec3(1.0 / 2.2));
 
 // Warm grade and gentle contrast.
 float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-col = mix(vec3(luma), col, 1.07);
-col *= mix(vec3(0.975, 0.985, 1.02), vec3(1.02, 1.0, 0.97), smoothstep(0.02, 0.6, luma));
-col = col * col * (3.0 - 2.0 * col) * 0.14 + col * 0.86;
+col = mix(vec3(luma), col, 1.05);
+col *= mix(vec3(0.98, 0.99, 1.015), vec3(1.015, 1.0, 0.98), smoothstep(0.02, 0.6, luma));
+col = col * col * (3.0 - 2.0 * col) * 0.10 + col * 0.90;
 
 // Vignette.
 vec2 q = vUv * 2.0 - 1.0;
 float vig = 1.0 - smoothstep(0.40, 1.62, dot(q, q));
-col *= mix(0.66, 1.0, vig);
+col *= mix(0.70, 1.0, vig);
 
 // Fine film grain.
 float grain = fract(sin(dot(vUv * uResolution + uTime * 13.0, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
@@ -1563,7 +1563,7 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     const w = renderW;
     const h = renderH;
     const aspect = w / Math.max(1, h);
-    const fov = aspect < 0.95 ? 1.03 : 0.82;
+    const fov = aspect < 0.95 ? 1.25 : 0.82;
 
     // Blood adds a slow time-based drift to its camera path; cancel it here so
     // scroll progress maps deterministically onto the full traversal while the
@@ -1615,10 +1615,10 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
       gl.uniform1f(aoU.near, NEAR);
       gl.uniform1f(aoU.far, FAR);
       gl.uniform1f(aoU.radius, 1.3);
-      gl.uniform1f(aoU.radius2, 0.3);
+      gl.uniform1f(aoU.radius2, 0.34);
       gl.uniform1f(aoU.scale, (0.5 * h) / Math.tan(fov * 0.5));
-      gl.uniform1f(aoU.strength, 1.1);
-      gl.uniform1f(aoU.strength2, 1.2);
+      gl.uniform1f(aoU.strength, 1.15);
+      gl.uniform1f(aoU.strength2, 1.35);
       drawFullscreen(aoProgram);
     }
 
@@ -1751,7 +1751,7 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, sceneTex);
     gl.uniform1i(brightU.tex, 0);
-    gl.uniform1f(brightU.threshold, 0.95);
+    gl.uniform1f(brightU.threshold, 1.05);
     drawFullscreen(brightProgram);
 
     const bw = rt.bloomA.w;
@@ -1805,8 +1805,8 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     gl.uniform2f(compositeU.resolution, w, h);
     gl.uniform1f(compositeU.near, NEAR);
     gl.uniform1f(compositeU.far, FAR);
-    gl.uniform1f(compositeU.exposure, 1.1);
-    gl.uniform1f(compositeU.bloomStrength, 0.38);
+    gl.uniform1f(compositeU.exposure, 1.08);
+    gl.uniform1f(compositeU.bloomStrength, 0.30);
     gl.uniform1f(compositeU.time, time);
     gl.uniform1f(compositeU.focus, focus);
     gl.uniform1f(compositeU.dofRadius, caps.dof ? 3.4 * (h / 900) : 0.0);
