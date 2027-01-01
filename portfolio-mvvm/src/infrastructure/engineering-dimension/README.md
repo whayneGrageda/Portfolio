@@ -86,15 +86,16 @@ Raw WebGL2, no Three.js:
 - **Fresnel rim light** for silhouette separation (warm metals, cool glass).
 - **PCSS soft shadows** from a 4096² auto-fitted shadow map, **dual-radius AO**
   (broad + contact, 12 + 8 taps), **TAA** (jittered single-sample HDR + depth
-  reprojection, replacing MSAA), **DOF**, **emissive bloom**, **ACES tonemap**,
+  reprojection, replacing MSAA), a **contrast-adaptive sharpen pass** in the
+  composite to keep edges crisp, **DOF**, **emissive bloom**, **ACES tonemap**,
   exp² depth fog, backdrop glow, vignette and grain.
 - Not applicable to this scene and intentionally skipped: subsurface scattering
   (no translucent organic materials) and water caustics (no liquid surfaces).
 
-Quality tiers (`high` / `medium` / `low`) scale render pixels (2.0M / 1.4M /
-0.8M), shadow-map size, DOF, planar-reflection resolution (0.45 / 0.35 / off)
-and volumetric strength. Rendering pauses while the hero is revealed or the
-stage is off-screen.
+Quality tiers (`high` / `medium` / `low`) scale render pixels (2.8M / 2.0M /
+1.2M) and DPR caps (1.75 / 1.5 / 1.0), shadow-map size, DOF, planar-reflection
+resolution (0.45 / 0.35 / off) and volumetric strength. Rendering pauses while
+the hero is revealed or the stage is off-screen.
 
 **Performance:** value noise is baked into a 64³ 3D texture (one fetch instead
 of 8 hashes per vnoise); normal mapping and fine streaks use a distance LOD;
@@ -103,11 +104,12 @@ mirror pass is skipped when the floor is off-screen, runs every other frame with
 the last mirror image reused in between, and does no shadow lookups; point
 lights past 51 units and DOF taps beyond 8 are skipped; SSAO runs 12 + 8 taps;
 anti-aliasing is TAA (sub-pixel Halton jitter + depth reprojection of history)
-instead of 4× MSAA; WebGL rendering is capped at ~60 fps; adaptive resolution
+instead of 4× MSAA; a contrast-adaptive unsharp mask (0.30) restores edge
+crispness after TAA; WebGL rendering is capped at ~60 fps; adaptive resolution
 samples frame intervals once per second and scales the pixel budget between
-0.56× and 1.0× (disabled on software GL / capture tooling so screenshots stay
-full resolution). The unused Three.js service was removed, cutting the JS
-bundle from ~774 KB to ~330 KB.
+0.72× and 1.0× (step down only below ~42 fps; disabled on software GL / capture
+tooling so screenshots stay full resolution). The unused Three.js service was
+removed, cutting the JS bundle from ~774 KB to ~330 KB.
 
 ## Debug hook
 

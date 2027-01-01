@@ -57,9 +57,9 @@ interface QualityTier {
 }
 
 const QUALITY_TIERS: Record<StageQuality, QualityTier> = {
-  high: { maxPixels: 2_000_000, dprCap: 1.6, shadowSize: 4096, dof: true, planarScale: 0.45, volumetric: 1.0 },
-  medium: { maxPixels: 1_400_000, dprCap: 1.35, shadowSize: 2048, dof: true, planarScale: 0.35, volumetric: 0.85 },
-  low: { maxPixels: 800_000, dprCap: 1.0, shadowSize: 1024, dof: false, planarScale: 0, volumetric: 0.55 },
+  high: { maxPixels: 2_800_000, dprCap: 1.75, shadowSize: 4096, dof: true, planarScale: 0.45, volumetric: 1.0 },
+  medium: { maxPixels: 2_000_000, dprCap: 1.5, shadowSize: 2048, dof: true, planarScale: 0.35, volumetric: 0.85 },
+  low: { maxPixels: 1_200_000, dprCap: 1.0, shadowSize: 1024, dof: false, planarScale: 0, volumetric: 0.55 },
 };
 
 function detectQuality(): StageQuality {
@@ -672,7 +672,7 @@ if (inBounds > 0.5) {
   vec3 m4 = texture(uCurrent, vUv + texel * vec2( 1.0,  1.0)).rgb;
   vec3 lo = min(cur, min(min(m1, m2), min(m3, m4)));
   vec3 hi = max(cur, max(max(m1, m2), max(m3, m4)));
-  vec3 ext = (hi - lo) * 0.15 + 0.002;
+  vec3 ext = (hi - lo) * 0.07 + 0.0015;
   hist = clamp(hist, lo - ext, hi + ext);
 } else {
   inBounds = 0.0;
@@ -695,6 +695,7 @@ uniform float uBloomStrength;
 uniform float uTime;
 uniform float uFocus;
 uniform float uDofRadius;
+uniform float uSharpen;
 uniform vec2 uRingUv;
 uniform sampler2D uVol;
 uniform float uVolOn;
@@ -728,6 +729,20 @@ if (!sky) {
   coc = clamp(max(farCoc, nearCoc), 0.0, 1.0);
 }
 vec3 scene = texture(uScene, vUv).rgb;
+
+// Contrast-adaptive unsharp mask: restores edge crispness after TAA and at
+// reduced internal resolution (kept modest so it never rings).
+if (uSharpen > 0.001) {
+  vec2 stex = 1.0 / uResolution;
+  vec3 sb = 0.25 * (
+    texture(uScene, vUv + vec2(stex.x, 0.0)).rgb +
+    texture(uScene, vUv - vec2(stex.x, 0.0)).rgb +
+    texture(uScene, vUv + vec2(0.0, stex.y)).rgb +
+    texture(uScene, vUv - vec2(0.0, stex.y)).rgb
+  );
+  scene = max(scene + (scene - sb) * uSharpen, vec3(0.0));
+}
+
 if (coc > 0.004) {
   float rad = uDofRadius * coc;
   vec3 acc = scene;
@@ -1478,6 +1493,7 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     time: uniform(gl, compositeProgram, 'uTime'),
     focus: uniform(gl, compositeProgram, 'uFocus'),
     dofRadius: uniform(gl, compositeProgram, 'uDofRadius'),
+    sharpen: uniform(gl, compositeProgram, 'uSharpen'),
     ringUv: uniform(gl, compositeProgram, 'uRingUv'),
     vol: uniform(gl, compositeProgram, 'uVol'),
     volOn: uniform(gl, compositeProgram, 'uVolOn'),
@@ -1826,7 +1842,7 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
       gl.uniformMatrix4fv(taaU.invViewProj, false, mat4Invert(vpJ));
       gl.uniformMatrix4fv(taaU.prevViewProj, false, taaValid ? prevVP : vpJ);
       gl.uniform2f(taaU.resolution, w, h);
-      gl.uniform1f(taaU.blend, 0.11);
+      gl.uniform1f(taaU.blend, 0.14);
       gl.uniform1f(taaU.valid, taaValid ? 1.0 : 0.0);
       drawFullscreen(taaProgram);
       taaIndex = 1 - taaIndex;
@@ -1905,6 +1921,7 @@ async function createStageRenderer(canvas: HTMLCanvasElement, tier: QualityTier)
     gl.uniform1f(compositeU.time, time);
     gl.uniform1f(compositeU.focus, focus);
     gl.uniform1f(compositeU.dofRadius, caps.dof ? 3.4 * (h / 900) : 0.0);
+    gl.uniform1f(compositeU.sharpen, 0.30);
     gl.uniform2f(compositeU.ringUv, ringUv[0], ringUv[1]);
     drawFullscreen(compositeProgram);
   }
@@ -2149,7 +2166,7 @@ export class EngineeringDimensionStage {
   }
 
   private applyResScale(next: number): void {
-    const clamped = clamp(next, 0.56, 1.0);
+    const clamped = clamp(next, 0.72, 1.0);
     if (Math.abs(clamped - this.resScale) < 0.03) return;
     this.resScale = clamped;
     this.resizeRenderer();
@@ -2197,7 +2214,7 @@ export class EngineeringDimensionStage {
         this.renderer.render(sceneT, time, mouseX, mouseY);
 
         // Adaptive resolution: sample real frame intervals once per second and
-        // trade pixel density for frame rate (0.56x .. 1.0x of the tier budget).
+        // trade pixel density for frame rate (0.72x .. 1.0x of the tier budget).
         if (this.adaptiveRes) {
           this.perfTime += sinceRender;
           this.perfFrames += 1;
@@ -2207,11 +2224,11 @@ export class EngineeringDimensionStage {
             this.perfFrames = 0;
             if (this.resCooldown > 0) {
               this.resCooldown -= 1;
-            } else if (avg > 20.5 && this.resScale > 0.57) {
-              this.applyResScale(this.resScale - 0.12);
+            } else if (avg > 24.0 && this.resScale > 0.73) {
+              this.applyResScale(this.resScale - 0.08);
               this.resCooldown = 1;
-            } else if (avg < 17.2 && this.resScale < 0.995) {
-              this.applyResScale(this.resScale + 0.07);
+            } else if (avg < 19.0 && this.resScale < 0.995) {
+              this.applyResScale(this.resScale + 0.05);
               this.resCooldown = 1;
             }
           }

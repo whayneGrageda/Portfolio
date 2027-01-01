@@ -154,14 +154,17 @@ tools/build.ps1       One-shot check + build + embed
   when the polished floor is off-screen, is re-rendered only every other frame,
   runs at 0.45× resolution and skips PCSS shadow lookups.
 - **Light & post trims** — point lights beyond 51 units are skipped, DOF uses 8
-  taps, SSAO uses 12 + 8 taps, bloom stays at half resolution; the default
-  pixel budget is 2.0 M (down from 2.6 M) because TAA supplies the AA.
-- **~60 fps cap** — on high-refresh displays WebGL rendering is throttled to
+  taps, SSAO uses 12 + 8 taps, bloom stays at half resolution.
+- **60 fps cap** — on high-refresh displays WebGL rendering is throttled to
   about 60 fps.
+- **Sharpen** — a contrast-adaptive 4-tap unsharp mask in the composite restores
+  edge crispness after TAA and at reduced internal resolution (strength 0.30,
+  applied in HDR before DOF/bloom).
 - **Adaptive resolution** — real frame intervals are sampled once per second;
-  the pixel budget scales between 0.56× and 1.0× (step down below ~49 fps, step
-  up near 60 fps with a cool-down). Disabled on software rasterisers
-  (SwiftShader / llvmpipe) and with `?fixedres` so captures stay full-res.
+  the pixel budget scales between 0.72× and 1.0× of 2.8 M (step down 8% below
+  ~42 fps, step up 5% above ~52 fps, with a cool-down). Disabled on software
+  rasterisers (SwiftShader / llvmpipe) and with `?fixedres` so captures stay
+  full-res.
 
 ### Debug hooks
 
